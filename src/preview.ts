@@ -6,7 +6,7 @@
 import { resolveConfig, type PdfConfig } from "./config.js";
 import { analyzeLayout } from "./core/layout-extractor.js";
 import { planLayoutPages } from "./core/render.js";
-import { resolveSource, withCssPage } from "./extract.js";
+import { resolveSource, skipSelector, withCssPage } from "./extract.js";
 
 export type PageBreakPreview = {
   /** Pages the PDF will have. */
@@ -31,7 +31,7 @@ export async function previewPageBreaks(
   doc.querySelectorAll("[data-html-to-pdf-preview]").forEach((n) => n.remove());
 
   const cfg = resolveConfig(withCssPage({ ...config, render: false }, doc));
-  const layout = await analyzeLayout(element, { skip: "[data-pdf-skip]" });
+  const layout = await analyzeLayout(element, { skip: skipSelector(cfg) });
   const { plan } = planLayoutPages(layout, cfg);
   const pageTops = plan.cuts.slice(0, -1);
 

@@ -28,7 +28,9 @@
     "serverless",
     "edge",
     "page-numbers",
-    "headers-footers"
+    "headers-footers",
+    "react-pdf",
+    "pdf-button"
   ],
   "homepage": "https://github.com/kaisarsofi/html-to-pdf#readme",
   "repository": {
@@ -55,6 +57,10 @@
     "./headless": {
       "types": "./dist/headless/index.d.ts",
       "default": "./dist/headless/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
     },
     "./package.json": "./package.json"
   },
@@ -84,12 +90,23 @@
     "@fontsource/inter": "^5.3.0",
     "@fontsource/lora": "^5.3.0",
     "@fontsource/noto-sans": "^5.3.0",
+    "@types/react": "^19.3.4",
     "esbuild": "^0.28.2",
     "pdfjs-dist": "^6.5.438",
     "playwright": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^6.0.3"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependencies": {
+    "react": ">=17"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   }
 }

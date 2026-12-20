@@ -296,3 +296,25 @@ test('previewPageBreaks marks the same breaks generatePdf makes, and removes cle
   assert.equal(out.labels[1], 'Page 2 (table header repeats)');
   assert.equal(out.left, 0, 'overlay removed');
 });
+
+test('React: usePdf and <PdfButton> build PDFs; the button leaves itself out', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['scripts/build-browser-bundle.mjs', 'test/browser/.cache/react-app.js', 'test/browser/fixtures/react-app.js'], { stdio: 'ignore' });
+  const page = await openPage(browser, '/react.html', {
+    html: '<!doctype html><html><head><title>R</title></head><body><div id="root"></div><script type="module" src="/test/browser/.cache/react-app.js"></script></body></html>',
+  });
+  await page.waitForSelector('#report h1');
+  await page.click('#gen');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('done|hook:1'));
+  const status = await page.textContent('#status');
+  assert.match(status, /^done\|hook:1:\d+$/);
+
+  // The button downloads; capture the file and check the button is not in it.
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('button[data-pdf-hide]')]);
+  const bytes = new Uint8Array(await (await import('node:fs/promises')).readFile(await download.path()));
+  const pdf = await inspectPdf(bytes);
+  assert.match(pdf.pages[0].text, /React report/);
+  assert.doesNotMatch(pdf.pages[0].text, /\bSave\b/, 'the PdfButton is not in its own PDF');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('button:1'));
+  await page.context().close();
+});

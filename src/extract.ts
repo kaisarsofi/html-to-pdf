@@ -5,6 +5,7 @@
  */
 
 import {
+  RENDER_DEFAULTS,
   resolveConfig,
   type PdfConfig,
   type ResolvedConfig,
@@ -40,6 +41,17 @@ export function withCssPage(config: PdfConfig, doc: Document): PdfConfig {
     return config;
   const page = withPageRule(config.page, readPageRule(doc));
   return page === config.page ? config : { ...config, page: page! };
+}
+
+/**
+ * What the measurement leaves out. In the desktop copy, `render.hide` elements were already
+ * removed; drawing the live element (`render: false`) there is no copy to remove them from, so
+ * they are skipped instead, along with `[data-pdf-skip]`.
+ */
+export function skipSelector(cfg: ResolvedConfig): string {
+  return cfg.render
+    ? cfg.render.skip
+    : `${RENDER_DEFAULTS.skip}, ${RENDER_DEFAULTS.hide}`;
 }
 
 export function resolveSource(source: Element | string): Element {
@@ -123,7 +135,7 @@ const primaryFamilyName = (list: string) =>
 export async function measure(root: Element, cfg: ResolvedConfig, doc: Document) {
   const layout = await analyzeLayout(
     root,
-    cfg.render ? { skip: cfg.render.skip } : {},
+    { skip: skipSelector(cfg) },
   );
   if (!layout.width || !layout.height) {
     throw new Error(
