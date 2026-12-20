@@ -4,6 +4,47 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] — Unreleased
+
+### Added
+
+- **PDFs written on a server, without a browser there.** `extractLayout()` measures an element in
+  the browser and returns its layout as JSON, with the images and fonts it needs inside.
+  `renderLayout()` from the new `@kaisarsofi/html-to-pdf/server` entry point writes the PDF from
+  it in Node, Bun, Deno, serverless functions or edge runtimes, with the same result as
+  `generatePdf`. The layout is versioned and validated (`validateLayout`, `LayoutError`, size
+  `limits`). Image and font URLs in it are never fetched, and only http, https, mailto and tel
+  links are kept. The server can override any option the client sent.
+- **Server-started PDFs.** `pdfFromPage()` from the new `@kaisarsofi/html-to-pdf/headless` entry
+  point measures HTML or a URL in a Playwright or Puppeteer page you provide, by injecting a 17 KB
+  script, and writes the PDF in Node.
+- `page.header` and `page.footer`: text in the page margins, with `{page}`, `{pages}`, `{title}`
+  and `{date}` tokens.
+- A table's `<thead>` repeats at the top of each page the table continues on
+  (`page.repeatTableHeaders`, default on).
+- CSS `break-before` / `break-after: page` (and `page-break-*`, and `data-pdf-break="before"` /
+  `"after"`) force a new page.
+- Links to `#id` inside the document jump to the page that element is on.
+- A bookmark outline built from the headings (`outline`, default `<h1>`–`<h3>`).
+- `metadata`: title (default: the page's `<title>`), author, subject, keywords, creator and
+  language (default: `<html lang>`).
+- Browser tests: every example and every feature is run through the real library in headless
+  Chromium and the PDFs are read back with pdf.js (`npm run test:browser`).
+
+### Changed
+
+- A heading, a `<thead>`, or anything with `break-after: avoid` is no longer left alone at the
+  foot of a page; it moves to the next page with the line that follows it. Set
+  `page.keepHeadingsWithNext: false` for the old behaviour.
+- The PDF's producer and creator are now `@kaisarsofi/html-to-pdf`.
+
+### Fixed
+
+- A line that started exactly at a page break was also drawn, clipped out of sight, at the
+  bottom of the page before. It was invisible, but copy, search and screen readers found the line
+  twice.
+- Images given as bytes were always embedded as PNG; JPEG bytes are now recognised.
+
 ## [0.4.2] — 2026-11-09
 
 ### Added

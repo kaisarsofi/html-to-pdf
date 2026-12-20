@@ -14,7 +14,8 @@
 Turn any element already on your page into a real PDF, in the browser. It measures the layout
 your browser has **already produced**, then draws it with `pdf-lib` — so the text stays
 selectable and searchable, your fonts and gradients survive, and a page never ends halfway
-through a table row. No headless Chrome, no server, no screenshots.
+through a table row. No headless Chrome, no server, no screenshots. When you do want the PDF
+made on your server, the browser measures and your server writes it, still without Chrome.
 
 ```ts
 import { downloadPdf } from '@kaisarsofi/html-to-pdf';
@@ -53,6 +54,45 @@ crossing it, and only closes when the next piece genuinely will not fit — so t
 unexplained white space either. `'continuous'` makes a single page exactly as tall as the
 document, for something only ever read on a screen.
 
+## Paged like a printed document
+
+```ts
+await downloadPdf('#report', 'report.pdf', {
+  page: {
+    header: { left: '{title}', right: '{date}' },
+    footer: 'Page {page} of {pages}',
+  },
+  metadata: { author: 'Northwind Ltd' },
+});
+```
+
+- Headers and footers with page numbers, in every page's margin.
+- A long table repeats its `<thead>` at the top of each page it continues on.
+- A heading never sits alone at the foot of a page; it moves on with the line it introduces.
+- CSS `break-before: page` and `break-after: page` start a new page, `break-inside: avoid` keeps a
+  block whole.
+- Links to `#section` jump to the right page; headings become the PDF's bookmark outline; the
+  title, author and language are set for viewers, search and screen readers.
+
+## On a server
+
+Measure in the user's browser, write the PDF on your server: no Chromium to run or pay for.
+
+```ts
+// browser
+const layout = await extractLayout('#invoice');
+await fetch('/api/pdf', { method: 'POST', body: JSON.stringify(layout) });
+
+// server: Node, serverless or edge
+import { renderLayout } from '@kaisarsofi/html-to-pdf/server';
+const { bytes } = await renderLayout(await request.text()); // then store it, email it, stream it
+```
+
+The layout is validated before rendering, can't make your server fetch anything, and gives the
+same PDF `generatePdf` would. For PDFs your server starts on its own (a nightly report, a
+webhook), `pdfFromPage()` from `/headless` measures in a Playwright or Puppeteer page you
+provide. See [server.md](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/server.md).
+
 ## Works where you work
 
 ```tsx
@@ -88,20 +128,23 @@ const { bytes, pageCount, warnings, notes } = await generatePdf('#invoice');
 | | |
 |---|---|
 | [Configuration](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/configuration.md) | Every option and its default |
+| [Server](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/server.md) | Writing the PDF on your server, and server-started PDFs |
 | [Frameworks](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/frameworks.md) | React, Next.js (and `next/font`), Vue, plain HTML |
 | [Fonts](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/fonts.md) | Why WOFF2 and variable fonts cannot be embedded |
 | [Images](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/images.md) | The cross-origin problem, and both ways out |
-| [How it works](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/how-it-works.md) | The four passes, and why there is no Node build |
+| [How it works](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/how-it-works.md) | The four passes, and which of them run on a server |
 | [Troubleshooting](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/troubleshooting.md) | Failure modes, in the order people hit them |
 
 Run the examples with `npm run build && python3 scripts/serve.py`, then open
-<http://localhost:4173/examples/>.
+<http://localhost:4173/examples/>. `npm run test:all` runs the unit tests and the browser tests
+(every example through the real library in Chromium; run `npx playwright install chromium` once).
+Plans are in [ROADMAP.md](./ROADMAP.md).
 
 ## Limits
 
-Browser only — it measures a real layout, so there is no Node build. Inset shadows,
+Measuring needs a browser: the user's, or a headless page for server-started PDFs. Inset shadows,
 `clip-path: url()`, `calc()` / `var()` shapes, `backdrop-filter` and `::before` / `::after`
-content are skipped; radial and conic gradients are approximated. The npm package is about 1.6 MB compressed. Bundled Inter and Noto Sans fonts load only when a PDF needs them.
+content are skipped; radial and conic gradients are approximated. The npm package is about 1.7 MB compressed. Bundled Inter and Noto Sans fonts load only when a PDF needs them.
 
 ## License
 

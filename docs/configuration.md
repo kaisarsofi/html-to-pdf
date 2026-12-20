@@ -27,6 +27,36 @@ await downloadPdf(element, 'quote.pdf', {
 | `page.maxHeight` | none | Points. In continuous mode, a document taller than this is split into a few equally wide, tall pages. Try `1600` if a viewer scrolls a very long page jerkily. |
 | `page.margin` | `36` / `0` | Points, or `{ top, bottom, left }`. `36` for paginated, `0` for continuous (a margin there would frame the whole document rather than pad a page). |
 | `page.background` | none | `{ r, g, b }` from 0 to 1, painted behind each page. |
+| `page.header` | none | Text in the top margin of every page. A string is centred; `{ left?, center?, right?, fontSize?, color?, fontFamily? }` places it. Tokens: `{page}`, `{pages}`, `{title}`, `{date}`. |
+| `page.footer` | none | The same, in the bottom margin. `'Page {page} of {pages}'` numbers the pages. |
+| `page.repeatTableHeaders` | `true` | Repeat a table's `<thead>` at the top of every page the table continues on. |
+| `page.keepHeadingsWithNext` | `true` | Never end a page right after a heading (or a `<thead>`, or anything with `break-after: avoid`): it moves to the next page with the line that follows it. |
+
+Headers and footers are drawn centred in the margin, in `'Helvetica, sans-serif'` at 9pt in grey
+unless you say otherwise. Give `fontFamily` one of the document's own fonts to match it. Make
+the margin tall enough for the text, as with any printed page.
+
+```ts
+await downloadPdf('#report', 'report.pdf', {
+  page: {
+    margin: { top: 48, bottom: 48, left: 40 },
+    header: { left: '{title}', right: '{date}' },
+    footer: 'Page {page} of {pages}',
+  },
+});
+```
+
+### Page breaks
+
+Breaks follow CSS where it has an opinion and the measured geometry everywhere else:
+
+| In your markup | Effect |
+|---|---|
+| `break-before: page`, `page-break-before: always`, `data-pdf-break="before"` | A new page starts at this element. |
+| `break-after: page`, `page-break-after: always`, `data-pdf-break="after"` | A new page starts after this element. |
+| `break-inside: avoid`, `page-break-inside: avoid`, `data-pdf-break="avoid"` | Keep this block whole if it fits on a page. |
+| `break-after: avoid` | Keep this element on the same page as the line that follows it. Headings do this by default. |
+| `<tr>`, `<li>`, `<figure>`, small boxed cards | Kept whole automatically. |
 
 ## Rendering
 
@@ -74,10 +104,22 @@ See [images.md](./images.md).
 
 | Option | Default | |
 |---|---|---|
-| `links` | `true` | Make `http`, `mailto:` and `tel:` links clickable. |
+| `links` | `true` | Make `http`, `mailto:` and `tel:` links clickable, and links to `#id` inside the document jump to that element's page. |
+| `outline` | `true` | A bookmark outline in the viewer's sidebar, built from `<h1>`–`<h3>`. A number sets the deepest level (`outline: 2` for `<h1>` and `<h2>`); `false` turns it off. |
 | `logWarnings` | `true` | Print `warnings` to the console. |
 | `flow.oversized` | `'scale'` | `'flow'` layout only: an image taller than a page is shrunk to fit (`'scale'`) or left to run off the page (`'overflow'`). |
 | `flow.minFill` | `0.4` | `'flow'` layout only: the smallest fraction of a page a shrunk image may be reduced to. |
+
+## Document properties
+
+| Option | Default | |
+|---|---|---|
+| `metadata.title` | the page's `<title>` | Shown in the viewer's title bar and used by search. Also the `{title}` token. |
+| `metadata.author` | none | |
+| `metadata.subject` | none | |
+| `metadata.keywords` | none | An array of strings. |
+| `metadata.creator` | `'@kaisarsofi/html-to-pdf'` | |
+| `metadata.language` | the page's `<html lang>` | A BCP 47 tag such as `'en-GB'`, read by screen readers. |
 
 ## Markup hooks
 
@@ -86,6 +128,7 @@ See [images.md](./images.md).
 | `data-pdf-hide` | The element is removed from the PDF. |
 | `data-pdf-skip` | The element and its contents are skipped. |
 | `data-pdf-break="avoid"` | Paginated mode: keep this block off a page break. CSS `break-inside: avoid` works too. |
+| `data-pdf-break="before"` / `"after"` | Paginated mode: start a new page before / after this element. CSS `break-before` / `break-after: page` work too. |
 
 ## Result
 
@@ -107,3 +150,10 @@ const { bytes, pageCount, warnings, notes } = await generatePdf('#quote');
 | `download.after` | `'dialog'` | Applies to direct downloads on iPhone and iPad. `'dialog'` offers a View PDF button, `'preview'` opens the PDF in the current tab, and `'none'` skips the follow-up. |
 
 See [iOS download troubleshooting](./troubleshooting.md#on-an-iphone-the-pdf-opens-in-a-preview-instead-of-downloading) for the Save PDF fallback and optional worker preparation.
+
+## On a server
+
+`extractLayout(element, config)` takes the same options as `generatePdf` and returns the
+measured layout as JSON. `renderLayout(layout, options)` from `@kaisarsofi/html-to-pdf/server`
+writes it. See [server.md](./server.md) for the options it adds (`config` overrides, `fonts`,
+`limits`).

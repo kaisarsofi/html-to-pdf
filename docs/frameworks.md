@@ -126,6 +126,11 @@ The import map is needed because the package imports `pdf-lib` by bare name. A b
 
 ## Server-side rendering
 
-There is no Node build. The package measures a real layout, which needs a real browser
-engine. Calling it during SSR will fail because there is no `document`. If you need PDFs on
-a server, run this in a headless browser page, or use a server-side library instead.
+Measuring needs a real layout engine, so `generatePdf`, `downloadPdf` and `extractLayout` run in
+the browser. Calling them during SSR fails because there is no `document`.
+
+Writing the PDF can happen on your server. Measure in the browser with `extractLayout()`, send the
+JSON, and call `renderLayout()` from `@kaisarsofi/html-to-pdf/server` in a route handler. It needs
+no browser and runs in Node, serverless functions and edge runtimes. For PDFs your server
+starts itself, `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless` measures in a Playwright or
+Puppeteer page. See [server.md](./server.md).

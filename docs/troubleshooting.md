@@ -45,9 +45,27 @@ document past the PDF page-size limit (about 19,200 CSS px) falls back automatic
 
 ## It fails during server-side rendering
 
-The package needs a real browser. Importing it on the server is safe — nothing touches
-`document` at import time — but calling it is not. Call it from an event handler in a
-client component. See [frameworks.md](./frameworks.md).
+`generatePdf`, `downloadPdf` and `extractLayout` measure a real layout, so they need a
+browser. Importing them on the server is safe, since nothing touches `document` at import time,
+but calling them there is not. Call them from an event handler in a client component. See
+[frameworks.md](./frameworks.md).
+
+To make the PDF on your server, measure in the browser with `extractLayout()` and write it on
+the server with `renderLayout()` from `@kaisarsofi/html-to-pdf/server`. For PDFs your server
+starts on its own, use `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless`. See
+[server.md](./server.md).
+
+## The server says "invalid layout"
+
+`renderLayout` refuses a layout that is malformed, over a size limit, or made by a different
+version of the package. The message names the problem. Raise `limits` for large documents, and
+keep the browser and server on the same release.
+
+## A heading or table header ended up alone at the bottom of a page
+
+That no longer happens by default: headings, `<thead>` and anything with `break-after: avoid` move
+to the next page with the line that follows them. If a document relies on the old behaviour,
+set `page.keepHeadingsWithNext: false`.
 
 ## Buttons and toolbars appear in the PDF
 
