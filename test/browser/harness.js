@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const ORIGIN = 'http://html-to-pdf.test';
@@ -41,10 +41,15 @@ function ensureBundle() {
   bundleBuilt = true;
 }
 
-/** Starts Chromium. Close it with `browser.close()`. */
+/** The engine under test: HTML_TO_PDF_BROWSER=chromium (default), firefox or webkit. */
+export const ENGINE = process.env.HTML_TO_PDF_BROWSER || 'chromium';
+
+/** Starts the browser under test. Close it with `browser.close()`. */
 export async function launch() {
   ensureBundle();
-  return chromium.launch();
+  const engine = { chromium, firefox, webkit }[ENGINE];
+  if (!engine) throw new Error(`unknown HTML_TO_PDF_BROWSER "${ENGINE}"`);
+  return engine.launch();
 }
 
 /**

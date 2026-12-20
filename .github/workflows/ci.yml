@@ -25,7 +25,13 @@ jobs:
 
   browser:
     runs-on: ubuntu-latest
-    name: browser (every example in Chromium)
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    name: browser (${{ matrix.engine }})
+    env:
+      HTML_TO_PDF_BROWSER: ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,7 +39,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
       - run: npm run test:browser
 
   typecheck:
