@@ -128,9 +128,12 @@ current tab, or skip the follow-up. See [iOS download troubleshooting](https://g
 
 ## What survives the trip
 
-Selectable text in your own fonts · backgrounds, gradients, borders and rounded corners ·
-images and inline SVG · clickable `http` / `mailto:` / `tel:` links · `transform`, `clip-path`
-and `box-shadow` · `₹` and friends without installing a font.
+Selectable text in your own fonts, WOFF2 and variable fonts included · backgrounds, gradients,
+borders and rounded corners · images, SVG and `<canvas>` charts · form fields as filled in ·
+list bullets and numbers, `::before` / `::after` content and counters · clickable `http` /
+`mailto:` / `tel:` links · `transform`, `clip-path` and `box-shadow` · any script and emoji
+(words no font has are drawn by the browser, and still copy and search) · `₹` and friends
+without installing a font.
 
 Anything that could only be approximated comes back in `notes`, and anything that changed the
 output — a font that could not be embedded, an image the browser blocked — comes back in
@@ -147,7 +150,7 @@ const { bytes, pageCount, warnings, notes } = await generatePdf('#invoice');
 | [Configuration](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/configuration.md) | Every option and its default |
 | [Server](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/server.md) | Writing the PDF on your server, and server-started PDFs |
 | [Frameworks](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/frameworks.md) | React, Next.js (and `next/font`), Vue, plain HTML |
-| [Fonts](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/fonts.md) | Why WOFF2 and variable fonts cannot be embedded |
+| [Fonts](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/fonts.md) | Web fonts (WOFF2 and variable included), scripts and emoji |
 | [Images](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/images.md) | The cross-origin problem, and both ways out |
 | [How it works](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/how-it-works.md) | The four passes, and which of them run on a server |
 | [Troubleshooting](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/troubleshooting.md) | Failure modes, in the order people hit them |
@@ -162,8 +165,11 @@ Plans are in [ROADMAP.md](./ROADMAP.md).
 ## Limits
 
 Measuring needs a browser: the user's, or a headless page for server-started PDFs. Inset shadows,
-`clip-path: url()`, `calc()` / `var()` shapes, `backdrop-filter` and `::before` / `::after`
-content are skipped; radial and conic gradients are approximated. In a bundled app, about 215 KB gzipped loads before the first PDF (checked in CI); fontkit and the
+`clip-path: url()`, `calc()` / `var()` shapes, `backdrop-filter`, `text-shadow`, vertical
+writing modes, small caps and iframe contents are skipped; radial and conic gradients are
+approximated; WebGL canvases print only with `preserveDrawingBuffer`. Content wider than its
+scrolling box prints as far as the box shows. In a bundled app, about 225 KB gzipped loads
+before the first PDF (checked in CI); fontkit and the
 bundled Inter and Noto Sans fonts load only when a PDF needs them. The npm package is about 1.7 MB
 compressed, almost all of it those fonts.
 

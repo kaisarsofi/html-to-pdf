@@ -93,22 +93,8 @@ const { downloadPdf } = await import('@kaisarsofi/html-to-pdf');
 
 ### next/font
 
-`next/font` serves **variable WOFF2**, which cannot be embedded in a PDF. Text in that font
-falls back to a standard face and `warnings` tells you once. Two ways out:
-
-1. Do nothing if you use **Inter** — the bundled static Inter is substituted automatically
-   (`bundledInter`, on by default).
-2. For any other family, put static files in `public/fonts/` and pass them:
-
-   ```ts
-   await downloadPdf(el, 'report.pdf', {
-     fonts: [400, 600, 700].map((weight) => ({
-       family: 'Söhne', weight, url: `/fonts/Sohne-${weight}.woff`,
-     })),
-   });
-   ```
-
-See [fonts.md](./fonts.md).
+`next/font` fonts are embedded as they are, variable WOFF2 included, at the weights the page
+uses. Nothing to configure. See [fonts.md](./fonts.md).
 
 ## Vue
 

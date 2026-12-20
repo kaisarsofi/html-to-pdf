@@ -2,9 +2,17 @@
 
 ## The text is not in my font
 
-The page's font is almost certainly **WOFF2 or variable**, which cannot be embedded.
-`warnings` will say so. If the font is Inter, the bundled static Inter is used automatically.
-Otherwise pass static files — see [fonts.md](./fonts.md).
+The PDF embeds the fonts the page declares with `@font-face` (TTF, OTF, WOFF, WOFF2, variable
+or not). If text still comes out in Helvetica, the rule could not be read: it is in a
+stylesheet on another origin (Google Fonts) loaded without `crossorigin`. Add
+`crossorigin="anonymous"` to the `<link>`, or pass the font in `fonts`. See
+[fonts.md](./fonts.md).
+
+## Some words are pictures
+
+Words in a script no embedded font has (Arabic, Chinese, emoji, …) are drawn by the browser
+as pictures with invisible text over them, so they still copy and search. For real text, pass
+a font with those characters in `fallbackFonts`.
 
 ## Some images are missing
 
@@ -22,14 +30,16 @@ Check these in order:
    it, or `render: false` to copy the element exactly as it is on screen.
 3. **Approximated CSS.** `result.notes` lists anything that could not be drawn exactly:
    inset shadows, `clip-path: url()` / `path()`, shapes using `calc()` / `var()`,
-   `backdrop-filter`, `::before` / `::after` content. Radial and conic gradients are
-   approximated.
+   `backdrop-filter`, `writing-mode: vertical-*`, `text-shadow`, small caps, iframes. Radial
+   and conic gradients are approximated. With `render: false`, `::before` / `::after` content
+   is not drawn (it is in the default desktop render).
 
 ## "The element has no size"
 
-The element must be rendered and visible when you call. A `display: none` element, an
-unmounted component, or a `ref` read before paint has no layout to copy. Call it from an
-event handler, not during render.
+The element must be in the document when you call: an unmounted component, or a `ref` read
+before it mounts, has no layout to copy. Call it from an event handler, not during render. A
+template hidden with `display: none` is fine in the default desktop render (it is shown in the
+copy); with `render: false` it has no layout and fails.
 
 ## I want one long page instead of A4 pages
 

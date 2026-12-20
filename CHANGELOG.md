@@ -45,6 +45,26 @@ All notable changes to this project are documented here. The format follows
 - Browser tests: every example and every feature is run through the real library in headless
   Chromium, Firefox and WebKit, and the PDFs are read back with pdf.js (`npm run test:browser`).
 - A gzipped size budget per entry point, checked in CI (`npm run size`).
+- **WOFF2 and variable fonts are embedded** (Google Fonts, Fontsource, `next/font`), a variable
+  font once per weight the text uses. Before, they fell back to Helvetica.
+- **Any script and emoji.** A word no font in the PDF can draw (Arabic, Hebrew, Chinese, Japanese,
+  Korean, Thai, emoji, arrows, maths) is drawn by the browser as a high-resolution picture, with
+  invisible text over it so it still copies and searches in reading order (`rasterFallback`,
+  default on). Before, it came out as "?".
+- Form fields print their current values (what the user typed, ticked and chose), with
+  checkboxes, radio buttons and selects drawn.
+- List bullets and numbers (`start`, `value`, `reversed`, every common `list-style-type`,
+  string markers, `<summary>` triangles), sized like Chrome's.
+- `::before` / `::after` content, with `counter()`, `counters()`, `attr()` and quotes, and
+  decorative pseudo-element boxes.
+- `<canvas>` elements (charts) are drawn.
+- SVG images (`<img src="logo.svg">`).
+- `text-decoration: line-through` and `overline`, decoration colour and thickness, and
+  decorations inherited from an ancestor (an underlined link's bold text); `-webkit-text-stroke`;
+  gradient text (`background-clip: text`).
+- `text-overflow: ellipsis` draws the ellipsis.
+- An element hidden on screen with `display: none` (a print template) still makes a PDF.
+- `render.expandScrollAreas` (default on): a box that scrolls vertically prints in full.
 
 ### Changed
 
@@ -61,6 +81,9 @@ All notable changes to this project are documented here. The format follows
   bottom of the page before. It was invisible, but copy, search and screen readers found the line
   twice.
 - Images given as bytes were always embedded as PNG; JPEG bytes are now recognised.
+- Text inside a closed `<details>` was drawn over the page, and text clipped by `overflow` was
+  left in the PDF as invisible, selectable text.
+- An unused standard font was embedded alongside every custom font.
 
 ## [0.4.2] — 2026-11-09
 

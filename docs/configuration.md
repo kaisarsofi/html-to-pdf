@@ -83,6 +83,12 @@ element exactly as it is on screen instead.
 | `render.theme` | `'light'` | `'light'`, `'dark'`, or `'auto'` to keep the page's current theme. |
 | `render.hide` | `'[data-pdf-hide]'` | Elements matching this are removed — buttons, toolbars, anything that only makes sense on screen. |
 | `render.skip` | `'[data-pdf-skip]'` | Elements matching this, and their contents, are skipped. |
+| `render.expandScrollAreas` | `true` | A box that scrolls vertically on screen is unrolled so all of its content prints. `false` prints only the visible part. |
+
+The desktop render also brings along what the user typed into form fields, ticked and chose,
+what scripts drew on `<canvas>` elements, and `::before` / `::after` content (with counters).
+With `render: false` the element is measured where it is, and `::before` / `::after` content
+is not drawn.
 
 ## Fonts
 
@@ -90,10 +96,11 @@ See [fonts.md](./fonts.md) for the detail.
 
 | Option | Default | |
 |---|---|---|
-| `fonts` | `'auto'` | `'auto'` reads the page's `@font-face` rules. Or a list of `{ family, weight?, style?, url \| bytes }`. |
+| `fonts` | `'auto'` | `'auto'` reads the page's `@font-face` rules (TTF, OTF, WOFF, WOFF2; variable fonts at each weight used). Or a list of `{ family, weight?, style?, url \| bytes }`; `weight` may be a range like `'100 900'` for a variable font. |
 | `fallbackFonts` | `[]` | Tried in order for characters the page's fonts lack, before the bundled font. |
 | `bundledFallbackFont` | `true` | Use the bundled Noto Sans for characters nothing else can draw (covers `₹`). |
-| `bundledInter` | `true` | Use the bundled static Inter when the page uses Inter but its own copy cannot be embedded. |
+| `bundledInter` | `true` | Use the bundled Inter when text is set in Inter but the page declares no readable `@font-face` for it. |
+| `rasterFallback` | `true` | Draw a word no font in the PDF can draw (emoji, Arabic, CJK, Thai in the computer's own fonts) as a high-resolution picture, with invisible text over it for copy and search. `false` draws `?`. |
 | `fontkit` | auto | Override the automatically loaded fontkit. |
 
 ## Images
