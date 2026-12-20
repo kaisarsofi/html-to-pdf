@@ -278,3 +278,21 @@ test('@page size and margin are used when the config does not set them', async (
   const off = await pdfOf(html, { page: { cssPageRule: false } });
   assert.ok(Math.abs(off.pdf.pages[0].width - 595.28) < 0.1, 'cssPageRule: false ignores it');
 });
+
+test('previewPageBreaks marks the same breaks generatePdf makes, and removes cleanly', async () => {
+  const rows = Array.from({ length: 140 }, (_, i) => `<tr><td>Item ${i + 1}</td><td>1</td></tr>`).join('');
+  const html = doc(`<h1>Ledger</h1><table><thead><tr><th>Description</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table>`);
+  const page = await openPage(browser, '/feature.html', { html });
+  const out = await runInPage(page, async (lib) => {
+    const pdf = await lib.generatePdf('#doc', { render: false, logWarnings: false });
+    const preview = await lib.previewPageBreaks('#doc');
+    const labels = [...document.querySelectorAll('[data-html-to-pdf-preview] span')].map((s) => s.textContent);
+    preview.remove();
+    return { pdfPages: pdf.pageCount, previewPages: preview.pageCount, labels, left: document.querySelectorAll('[data-html-to-pdf-preview]').length };
+  });
+  await page.context().close();
+  assert.equal(out.previewPages, out.pdfPages);
+  assert.equal(out.labels.length, out.pdfPages);
+  assert.equal(out.labels[1], 'Page 2 (table header repeats)');
+  assert.equal(out.left, 0, 'overlay removed');
+});

@@ -79,6 +79,10 @@ export {
   type RenderLayoutOptions,
 } from "./render-layout.js";
 export { extractLayout } from "./extract.js";
+export {
+  previewPageBreaks,
+  type PageBreakPreview,
+} from "./preview.js";
 export type { FontSource } from "./core/font-registry.js";
 export type { ImageLoader } from "./core/image-embed.js";
 export { PAGE_SIZES } from "./config.js";
