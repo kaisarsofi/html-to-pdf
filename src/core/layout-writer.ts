@@ -905,6 +905,7 @@ export async function writeLayoutPdf(
           letterSpacingPt: p.style.letterSpacingPt * fs,
           targetWidthPt: p.w * k,
           ...(p.style.stroke ? { stroke: { widthPt: p.style.stroke.w * k, color: p.style.stroke.color } } : {}),
+          ...(p.style.smallCaps ? { smallCaps: p.style.smallCaps } : {}),
         });
         // Decorations: a band per line, in the decoration colour (the text colour by default).
         const thick = p.style.decoThickness ? p.style.decoThickness * k : Math.max(0.4, size * 0.06);

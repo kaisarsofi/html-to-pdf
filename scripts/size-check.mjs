@@ -14,12 +14,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // gzipped KB loaded before the first PDF (fontkit and the bundled fonts load lazily, only when a
 // document needs them). Raise one only on purpose, and say why in the commit.
 // 0.5.0: raised for form controls, list markers, ::before/::after, any-script text and WOFF2 /
-// variable fonts, which all run in the page.
+// variable fonts, vertical text, text-shadow and iframes, which all run in the page.
 const BUDGETS = {
   'main (browser)': ['src/index.ts', 240],
   'server': ['src/server.ts', 210],
   'react': ['src/react.ts', 235],
-  'injected measure script': ['src/headless/page-entry.ts', 30],
+  'injected measure script': ['src/headless/page-entry.ts', 35],
 };
 
 const outdir = path.join(root, 'test', 'browser', '.cache', 'size');

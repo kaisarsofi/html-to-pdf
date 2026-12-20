@@ -64,7 +64,16 @@ All notable changes to this project are documented here. The format follows
   gradient text (`background-clip: text`).
 - `text-overflow: ellipsis` draws the ellipsis.
 - An element hidden on screen with `display: none` (a print template) still makes a PDF.
-- `render.expandScrollAreas` (default on): a box that scrolls vertically prints in full.
+- `render.expandScrollAreas` (default on): a box that scrolls vertically prints in full, and
+  content wider than its scrolling box (a wide table) is shrunk to fit instead of cut off.
+- Vertical writing modes (`vertical-rl`, `vertical-lr`, `sideways-*`): upright CJK characters and
+  turned Latin runs, each where the browser put it.
+- `font-variant: small-caps` / `all-small-caps`.
+- `text-shadow`, blur included: drawn by the browser as a picture under the word, which stays
+  real text (copied once).
+- Same-origin `<iframe>`s (including `srcdoc` and script-written ones) print their content,
+  grown to its full height.
+- WebGL canvases made without `preserveDrawingBuffer` are copied during an animation frame.
 
 ### Changed
 

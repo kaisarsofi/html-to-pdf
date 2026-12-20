@@ -132,7 +132,8 @@ Selectable text in your own fonts, WOFF2 and variable fonts included · backgrou
 borders and rounded corners · images, SVG and `<canvas>` charts · form fields as filled in ·
 list bullets and numbers, `::before` / `::after` content and counters · clickable `http` /
 `mailto:` / `tel:` links · `transform`, `clip-path` and `box-shadow` · any script and emoji
-(words no font has are drawn by the browser, and still copy and search) · `₹` and friends
+(words no font has are drawn by the browser, and still copy and search) · vertical writing,
+small caps and `text-shadow` · same-origin iframes · WebGL charts and maps · `₹` and friends
 without installing a font.
 
 Anything that could only be approximated comes back in `notes`, and anything that changed the
@@ -165,10 +166,10 @@ Plans are in [ROADMAP.md](./ROADMAP.md).
 ## Limits
 
 Measuring needs a browser: the user's, or a headless page for server-started PDFs. Inset shadows,
-`clip-path: url()`, `calc()` / `var()` shapes, `backdrop-filter`, `text-shadow`, vertical
-writing modes, small caps and iframe contents are skipped; radial and conic gradients are
-approximated; WebGL canvases print only with `preserveDrawingBuffer`. Content wider than its
-scrolling box prints as far as the box shows. In a bundled app, about 225 KB gzipped loads
+`clip-path: url()`, `calc()` / `var()` shapes and `backdrop-filter` are skipped; radial and
+conic gradients are approximated. An `<iframe>` from another site cannot be read by any script
+and stays blank, and a WebGL canvas that draws only once (no animation loop) needs
+`preserveDrawingBuffer: true`. In a bundled app, about 230 KB gzipped loads
 before the first PDF (checked in CI); fontkit and the
 bundled Inter and Noto Sans fonts load only when a PDF needs them. The npm package is about 1.7 MB
 compressed, almost all of it those fonts.

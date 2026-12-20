@@ -30,9 +30,19 @@ Check these in order:
    it, or `render: false` to copy the element exactly as it is on screen.
 3. **Approximated CSS.** `result.notes` lists anything that could not be drawn exactly:
    inset shadows, `clip-path: url()` / `path()`, shapes using `calc()` / `var()`,
-   `backdrop-filter`, `writing-mode: vertical-*`, `text-shadow`, small caps, iframes. Radial
-   and conic gradients are approximated. With `render: false`, `::before` / `::after` content
-   is not drawn (it is in the default desktop render).
+   `backdrop-filter`. Radial and conic gradients are approximated. With `render: false`,
+   `::before` / `::after` content is not drawn (it is in the default desktop render).
+
+## An iframe or a WebGL canvas is blank
+
+An `<iframe>` showing another site (a YouTube or map embed) cannot be read by any script on
+your page, so it cannot be copied; `notes` says so. Put the content in the page, or use a
+same-origin frame, which prints in full.
+
+A WebGL canvas (three.js, deck.gl, a map) keeps its pixels only while it is being drawn. One
+that redraws every frame is copied automatically. One that draws once and stops reads as blank:
+create its context with `preserveDrawingBuffer: true` (in three.js,
+`new WebGLRenderer({ preserveDrawingBuffer: true })`).
 
 ## "The element has no size"
 

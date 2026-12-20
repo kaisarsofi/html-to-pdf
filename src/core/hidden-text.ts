@@ -82,7 +82,9 @@ export function createHiddenText(pdfDoc: PDFDocument) {
     const natural = (chars.length * GLYPH_WIDTH * size) / 1000;
     const op = (name: PDFOperatorNames | string, args: unknown[] = []) =>
       PDFOperator.of(name as PDFOperatorNames, args as never);
+    // Inside q/Q: the rendering mode and scaling are graphics state, which ET does not reset.
     page.pushOperators(
+      op(PDFOperatorNames.PushGraphicsState),
       op(PDFOperatorNames.BeginText),
       op(PDFOperatorNames.SetTextRenderingMode, [PDFNumber.of(3)]),
       op(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of((width / natural) * 100)]),
@@ -94,7 +96,7 @@ export function createHiddenText(pdfDoc: PDFDocument) {
         op(PDFOperatorNames.ShowText, [PDFHexString.of(run.codes.map(hex2).join(""))]),
       );
     }
-    page.pushOperators(op(PDFOperatorNames.EndText));
+    page.pushOperators(op(PDFOperatorNames.EndText), op(PDFOperatorNames.PopGraphicsState));
   }
 
   /** Writes the fonts used. Call once, after the last page is drawn. */

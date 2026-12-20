@@ -465,3 +465,91 @@ test('a scrolling panel prints in full', async () => {
   const { pdf } = await renderedPdf(html);
   assert.match(allText(pdf), /Row 30/);
 });
+
+async function layoutOf(html, setup) {
+  const page = await openPage(browser, '/feature.html', { html });
+  if (setup) await page.evaluate(setup);
+  const layout = await runInPage(page, (lib) => lib.extractLayout('#doc', { logWarnings: false }));
+  await page.context().close();
+  return layout;
+}
+
+test('small caps, and text-shadow drawn under the word (not as copyable text)', async () => {
+  const html = doc('<p style="font-variant:small-caps">Small Caps</p><p style="text-shadow:2px 2px 3px red">Shadowed</p>');
+  const layout = await layoutOf(html);
+  const at = (word) => layout.prims.findIndex((p) => p.type === 'text' && p.text === word);
+  assert.equal(layout.styles[layout.prims[at('Small')].s].smallCaps, 'lower');
+  assert.equal(layout.prims[at('Shadowed') - 1].type, 'image', 'the shadow picture comes right before the word');
+  const { pdf } = await renderedPdf(html);
+  assert.equal(allText(pdf).match(/Shadowed/g).length, 1, 'the shadow adds no text');
+});
+
+test('vertical writing: upright CJK characters one by one, Latin turned a quarter', async () => {
+  const html = doc('<div style="writing-mode:vertical-rl;height:300px;font-size:18px">日本語 Latin words</div>');
+  const layout = await layoutOf(html);
+  const turned = layout.prims.filter((p) => p.type === 'transform-start' && Math.abs(p.matrix[1] - 1) < 1e-6 && Math.abs(p.matrix[2] + 1) < 1e-6);
+  assert.equal(turned.length, 2, 'one turned run per Latin word');
+  const { pdf } = await renderedPdf(html);
+  assert.match(allText(pdf), /Latin\s*words/);
+});
+
+test('text after a word drawn as a picture stays visible (rendering mode restored)', async () => {
+  const { bytes } = await renderedPdf(doc('<p>日本 then visible text</p>'));
+  const { PDFDocument, PDFRawStream, PDFArray, PDFName, decodePDFRawStream } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(bytes);
+  const node = loaded.getPage(0).node;
+  const contents = node.Contents();
+  const streams = contents instanceof PDFArray ? contents.asArray().map((r) => loaded.context.lookup(r)) : [contents];
+  const ops = streams.map((s) => new TextDecoder('latin1').decode(decodePDFRawStream(s).decode())).join('\n');
+  // Every invisible run is closed by Q before any visible text is drawn.
+  const hidden = [...ops.matchAll(/3 Tr[\s\S]*?ET\s*(\S+)/g)].map((m) => m[1]);
+  assert.ok(hidden.length > 0, 'has invisible text');
+  for (const next of hidden) assert.equal(next, 'Q');
+  void PDFRawStream; void PDFName;
+});
+
+test('a table wider than its scrolling box is shrunk so every column prints', async () => {
+  const cells = Array.from({ length: 12 }, (_, i) => `<td style="min-width:150px">Cell ${i + 1}</td>`).join('');
+  const html = doc(`<div style="overflow-x:auto"><table style="width:auto"><tr>${cells}</tr></table></div><p>After</p>`);
+  const layout = await layoutOf(html);
+  const shrink = layout.prims.find((p) => p.type === 'transform-start' && p.matrix[0] < 0.9 && p.matrix[0] > 0.2);
+  assert.ok(shrink, 'scaled down');
+  const { pdf } = await renderedPdf(html);
+  assert.match(allText(pdf), /Cell 12/);
+  assert.match(allText(pdf), /After/);
+});
+
+test('same-origin iframes print their content, script-written ones too', async () => {
+  const html = doc(`<iframe srcdoc="<p>Inside the frame</p><p>Second line</p><p>Third line</p><p>Fourth line</p>" style="height:40px"></iframe><iframe id="w"></iframe>`);
+  const { pdf } = await renderedPdf(html, () => {
+    const d = document.querySelector('#w').contentDocument;
+    d.open(); d.write('<p>Written by script</p>'); d.close();
+  });
+  const text = allText(pdf);
+  for (const want of ['Inside the frame', 'Fourth line', 'Written by script']) assert.ok(text.includes(want), `"${want}" in: ${text}`);
+});
+
+test('an animated WebGL canvas (no preserveDrawingBuffer) is copied', async () => {
+  const html = doc('<canvas id="gl" width="40" height="20"></canvas>');
+  const page = await openPage(browser, '/feature.html', { html });
+  const colour = await runInPage(page, async (lib) => {
+    const gl = document.querySelector('#gl').getContext('webgl');
+    if (!gl) return 'no-webgl';
+    const draw = () => { gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); requestAnimationFrame(draw); };
+    draw();
+    await new Promise((r) => setTimeout(r, 100));
+    const layout = await lib.extractLayout('#doc', { logWarnings: false });
+    const img = layout.prims.find((p) => p.type === 'image');
+    if (!img) return 'no-image';
+    const b64 = (layout.images ?? layout.resources?.images)[img.ref];
+    const el = new Image();
+    el.src = `data:image/png;base64,${b64}`;
+    await el.decode();
+    const c = document.createElement('canvas'); c.width = 40; c.height = 20;
+    const ctx = c.getContext('2d'); ctx.drawImage(el, 0, 0);
+    return Array.from(ctx.getImageData(20, 10, 1, 1).data).join(',');
+  });
+  await page.context().close();
+  if (colour === 'no-webgl') return; // headless without a GPU path
+  assert.equal(colour, '0,0,255,255');
+});

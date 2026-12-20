@@ -83,7 +83,7 @@ element exactly as it is on screen instead.
 | `render.theme` | `'light'` | `'light'`, `'dark'`, or `'auto'` to keep the page's current theme. |
 | `render.hide` | `'[data-pdf-hide]'` | Elements matching this are removed — buttons, toolbars, anything that only makes sense on screen. |
 | `render.skip` | `'[data-pdf-skip]'` | Elements matching this, and their contents, are skipped. |
-| `render.expandScrollAreas` | `true` | A box that scrolls vertically on screen is unrolled so all of its content prints. `false` prints only the visible part. |
+| `render.expandScrollAreas` | `true` | A box that scrolls on screen prints all of its content: one that scrolls down is unrolled, one with content wider than itself (a wide table) is shrunk to fit. Same-origin iframes grow to their content. `false` prints only the visible part. |
 
 The desktop render also brings along what the user typed into form fields, ticked and chose,
 what scripts drew on `<canvas>` elements, and `::before` / `::after` content (with counters).

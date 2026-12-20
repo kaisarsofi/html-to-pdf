@@ -19,6 +19,7 @@ import {
   gradientAxis,
   growRadii,
   matrixAbout,
+  multiplyMatrix,
   parseBoxShadows,
   parseClipPath,
   parseGradient,
@@ -31,12 +32,13 @@ import {
   splitTopLevel,
   type CharBox,
   type Fragment,
+  type Matrix2D,
   type Radii,
 } from "./layout-math.js";
 import type { AvoidBand } from "./page-breaker.js";
 import { parseSvgPath, type PathSegment } from "./svg-path.js";
 import { markerFor, ordinalOf } from "./markers.js";
-import { mayNeedRaster, rasterizeWord } from "./raster-text.js";
+import { mayNeedRaster, parseTextShadow, rasterizeShadows, rasterizeWord, type Shadow } from "./raster-text.js";
 import {
   isScopePrim,
   type Heading,
@@ -133,7 +135,23 @@ export async function analyzeLayout(
   // it: the band from its top to the bottom of the next piece of content placed below it.
   let keepFrom: { top: number; after: number } | null = null;
   /** Records one indivisible piece of content (a word, an image, an icon). */
-  const placed = (top: number, bottom: number) => {
+  /**
+   * CSS transforms in force, outermost first, each with the x range of its element: the page
+   * breaker needs where content really ends up (a wide table shrunk to fit, say), not where its
+   * untransformed box is.
+   */
+  const transformStack: { m: Matrix2D; x0: number; x1: number }[] = [];
+  const band = (top: number, bottom: number, x0?: number, x1?: number): { top: number; bottom: number } => {
+    const t = transformStack[transformStack.length - 1];
+    if (!t) return { top, bottom };
+    const [, b, , d, , f] = t.m;
+    const xa = x0 ?? t.x0;
+    const xb = x1 ?? t.x1;
+    const ys = [b * xa + d * top + f, b * xb + d * top + f, b * xa + d * bottom + f, b * xb + d * bottom + f];
+    return { top: Math.min(...ys), bottom: Math.max(...ys) };
+  };
+  const placed = (top0: number, bottom0: number) => {
+    const { top, bottom } = band(top0, bottom0);
     avoid.push({ top, bottom });
     if (keepFrom && top >= keepFrom.after - 1) {
       avoid.push({ top: keepFrom.top, bottom, keep: true });
@@ -156,7 +174,10 @@ export async function analyzeLayout(
     blockOf.set(el, block);
     return block;
   };
-  const wordOf = (el: Element, top: number, height: number) => {
+  const wordOf = (el: Element, top0: number, height0: number) => {
+    const mapped = band(top0, top0 + height0);
+    const top = mapped.top;
+    const height = mapped.bottom - mapped.top;
     const block = blockFor(el);
     let list = blockWords.get(block);
     if (!list) blockWords.set(block, (list = []));
@@ -221,6 +242,8 @@ export async function analyzeLayout(
       ...(strokeW > 0 ? { stroke: { w: strokeW, color: parseCssColor(sx.webkitTextStrokeColor || s.color) } } : {}),
       visible: s.visibility !== "hidden",
     };
+    const caps = s.fontVariantCaps || (/small-caps/.test(s.fontVariant) ? "small-caps" : "normal");
+    if (caps === "small-caps" || caps === "all-small-caps") info.smallCaps = caps === "all-small-caps" ? "all" : "lower";
     textStyleCache.set(el, info);
     return info;
   }
@@ -341,9 +364,136 @@ export async function analyzeLayout(
     return word.length ? { text: "", width: ell } : null;
   }
 
+  const shadowCache = new WeakMap<Element, Shadow[]>();
+  /** The element's text-shadows (none for a transparent shadow colour). */
+  function shadowsOf(el: Element): Shadow[] {
+    let hit = shadowCache.get(el);
+    if (!hit) {
+      hit = parseTextShadow(win.getComputedStyle(el).textShadow).filter((sh) => parseCssColor(sh.color).a > 0);
+      shadowCache.set(el, hit);
+    }
+    return hit;
+  }
+
+  let shadowCount = 0;
+  /** A word's text-shadows, as a picture under it. */
+  function emitTextShadows(el: Element, text: string, box: Rect, ascent: number, alpha: number): void {
+    const shadows = shadowsOf(el);
+    if (!shadows.length) return;
+    if (shadowCount++ >= 5000) {
+      noteOnce("shadow-max", "text-shadow is drawn for the first 5000 words only");
+      return;
+    }
+    const s = win.getComputedStyle(el);
+    const pic = rasterizeShadows(
+      doc,
+      text,
+      { font: `${s.fontStyle} ${s.fontVariant} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`, color: "#000", letterSpacing: s.letterSpacing, direction: s.direction === "rtl" ? "rtl" : "ltr" },
+      box,
+      ascent,
+      shadows,
+      2,
+    );
+    if (!pic) return;
+    prims.push({
+      type: "image",
+      x: box.x - pic.pad,
+      y: box.y - pic.pad,
+      w: box.w + pic.pad * 2,
+      h: box.h + pic.pad * 2,
+      radii: null,
+      alpha,
+      bytes: pic.bytes,
+      fit: "fill",
+    });
+  }
+
+  /** Characters set upright in vertical text with the default `text-orientation: mixed`. */
+  const UPRIGHT =
+    /[\u1100-\u11FF\u2E80-\u303F\u3040-\u31FF\u3200-\u4DBF\u4E00-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE10-\uFE1F\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F000}-\u{1FAFF}\u{20000}-\u{3FFFF}]/u;
+
+  /**
+   * Text in a vertical writing mode. Each character is where the browser put it: upright ones
+   * (Chinese, Japanese, Korean) one by one, and runs set sideways (Latin) drawn turned a quarter.
+   */
+  function emitVerticalText(node: Text, el: Element, alpha: number, info: TextInfo, s: CSSStyleDeclaration): void {
+    const text = node.textContent ?? "";
+    const range = doc.createRange();
+    const allUpright = s.textOrientation === "upright";
+    const allSideways = s.textOrientation === "sideways" || s.writingMode.startsWith("sideways");
+    const anticlockwise = s.writingMode === "sideways-lr";
+    const em = parseFloat(s.fontSize) || 16;
+    const clip = () => clipStack[clipStack.length - 1];
+    const outside = (b: Rect) => {
+      const c = clip();
+      return !!c && (b.x >= c.x + c.w - 0.5 || b.x + b.w <= c.x + 0.5 || b.y >= c.y + c.h - 0.5 || b.y + b.h <= c.y + 0.5);
+    };
+    let run: { ch: string; r: Rect; upright: boolean }[] = [];
+    const flush = () => {
+      if (!run.length) return;
+      const chars = run;
+      run = [];
+      const u = {
+        x: Math.min(...chars.map((c) => c.r.x)),
+        y: Math.min(...chars.map((c) => c.r.y)),
+        w: 0,
+        h: 0,
+      };
+      u.w = Math.max(...chars.map((c) => c.r.x + c.r.w)) - u.x;
+      u.h = Math.max(...chars.map((c) => c.r.y + c.r.h)) - u.y;
+      if (outside(u)) return;
+      const word = transformText(chars.map((c) => c.ch).join(""), info.transform);
+      if (chars[0]!.upright) {
+        const box = { x: u.x + (u.w - em) / 2, y: u.y + (u.h - em) / 2, w: em, h: em };
+        const ascent = em * 0.88;
+        emitTextShadows(el, word, box, ascent, alpha);
+        const raster = rasterFor(word, s, box, ascent);
+        prims.push({ type: "text", text: word, ...box, baseline: box.y + ascent, style: info, alpha, ...(raster ? { raster } : {}) });
+      } else {
+        // Laid out horizontally at the column's top-left, then turned into the column.
+        const flat = { x: u.x, y: u.y, w: u.h, h: u.w };
+        const matrix: Matrix2D = anticlockwise
+          ? [0, -1, 1, 0, u.x - u.y, u.y + u.h + u.x]
+          : [0, 1, -1, 0, u.x + u.w + u.y, u.y - u.x];
+        prims.push({ type: "transform-start", ...flat, matrix });
+        emitTextShadows(el, word, flat, info.ascent, alpha);
+        const raster = rasterFor(word, s, flat, info.ascent);
+        prims.push({ type: "text", text: word, ...flat, baseline: flat.y + info.ascent, style: info, alpha, ...(raster ? { raster } : {}) });
+        prims.push({ type: "transform-end" });
+      }
+      placed(u.y, u.y + u.h);
+    };
+    let i = 0;
+    for (const ch of text) {
+      const at = i;
+      i += ch.length;
+      if (/\s/.test(ch)) {
+        flush();
+        continue;
+      }
+      range.setStart(node, at);
+      range.setEnd(node, at + ch.length);
+      const r = range.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      const box = rel(r);
+      const upright = allUpright || (!allSideways && UPRIGHT.test(ch));
+      const last = run[run.length - 1];
+      // A new piece for each upright character, a change of orientation, or a new column.
+      const backwards = anticlockwise ? box.y > last?.r.y! + 0.5 : box.y < last?.r.y! - 0.5;
+      if (last && (upright || last.upright || Math.abs(last.r.x - box.x) > Math.max(2, box.w / 2) || backwards)) flush();
+      run.push({ ch, r: box, upright });
+    }
+    flush();
+  }
+
   function emitText(node: Text, el: Element, alpha: number): void {
     const info = textStyle(el);
     if (!info.visible) return;
+    const elStyle = win.getComputedStyle(el);
+    if (/^(vertical|sideways)/.test(elStyle.writingMode)) {
+      emitVerticalText(node, el, alpha, info, elStyle);
+      return;
+    }
     const text = node.textContent ?? "";
     const range = doc.createRange();
     const wordRegex = /\S+/g;
@@ -423,7 +573,8 @@ export async function analyzeLayout(
             box.w = cut.width;
           }
         }
-        const raster = rasterFor(text, win.getComputedStyle(el), box, info.ascent);
+        emitTextShadows(el, text, box, info.ascent, alpha);
+        const raster = rasterFor(text, elStyle, box, info.ascent);
         prims.push({
           type: "text",
           text,
@@ -1167,12 +1318,12 @@ export async function analyzeLayout(
         const prevPriority = style0.style?.getPropertyPriority("transform") ?? "";
         style0.style?.setProperty("transform", "none", "important");
         const plain = rel(el.getBoundingClientRect());
-        prims.push({
-          type: "transform-start",
-          ...plain,
-          matrix: matrixAbout(m, plain.x + origin.x, plain.y + origin.y),
-        });
+        const matrix = matrixAbout(m, plain.x + origin.x, plain.y + origin.y);
+        prims.push({ type: "transform-start", ...plain, matrix });
+        const outer = transformStack[transformStack.length - 1];
+        transformStack.push({ m: outer ? multiplyMatrix(outer.m, matrix) : matrix, x0: plain.x, x1: plain.x + plain.w });
         closers.push(() => {
+          transformStack.pop();
           prims.push({ type: "transform-end" });
           if (prevValue) style0.style.setProperty("transform", prevValue, prevPriority);
           else style0.style.removeProperty("transform");
@@ -1383,6 +1534,47 @@ export async function analyzeLayout(
     }
   }
 
+  /**
+   * A same-origin frame: its document is measured like the rest and drawn in the frame's box.
+   * A frame from another site cannot be read by any script, so it stays blank.
+   */
+  async function emitFrame(el: HTMLIFrameElement, style: CSSStyleDeclaration, box: Rect): Promise<void> {
+    let inner: Document | null = null;
+    try {
+      inner = el.contentDocument;
+    } catch {
+      inner = null;
+    }
+    if (!inner?.documentElement || !inner.body) {
+      noteOnce("iframe", "an <iframe> from another site cannot be read by the page and was left blank");
+      return;
+    }
+    const cb = contentBox(style, box);
+    const sub = await analyzeLayout(inner.documentElement, options);
+    for (const note of sub.notes) noteOnce(note, note);
+    prims.push({ type: "clip-start", ...cb, radii: null });
+    prims.push({ type: "transform-start", x: 0, y: 0, w: cb.w, h: sub.height, matrix: [1, 0, 0, 1, cb.x, cb.y] });
+    transformStack.push({
+      m: transformStack.length ? multiplyMatrix(transformStack[transformStack.length - 1]!.m, [1, 0, 0, 1, cb.x, cb.y]) : [1, 0, 0, 1, cb.x, cb.y],
+      x0: 0,
+      x1: cb.w,
+    });
+    const links: Prim[] = [];
+    for (const p of sub.prims) {
+      // Links are placed by their own box, not drawn through a transform: moved here instead.
+      if (p.type === "link") links.push({ ...p, x: p.x + cb.x, y: p.y + cb.y });
+      else prims.push(p);
+    }
+    for (const a of sub.avoid) {
+      const mapped = band(a.top, a.bottom);
+      if (mapped.bottom <= cb.y + cb.h + 0.5) avoid.push({ ...a, ...mapped });
+    }
+    transformStack.pop();
+    prims.push({ type: "transform-end" });
+    prims.push({ type: "clip-end" });
+    prims.push(...links);
+  }
+
   const TEXT_INPUTS = /^(text|search|email|url|tel|number|password|date|time|datetime-local|month|week|)$/;
 
   /** What a form control shows: its value (or placeholder), a checkbox's tick, a select's choice. */
@@ -1546,6 +1738,8 @@ export async function analyzeLayout(
     const box = rel(el.getBoundingClientRect());
     const painted = style.visibility !== "hidden" && box.w > 0 && box.h > 0;
     const tag = el.tagName.toLowerCase();
+    // Where the box really is on the page (through any transform), for the page breaker.
+    const vb = band(box.y, box.y + box.h, box.x, box.x + box.w);
 
     if (tag === "svg") {
       if (painted) await emitSvg(el, style, box, alpha);
@@ -1563,6 +1757,11 @@ export async function analyzeLayout(
 
     if (tag === "canvas") {
       if (painted) await emitCanvas(el as HTMLCanvasElement, style, box, alpha);
+      return;
+    }
+
+    if (tag === "iframe") {
+      if (painted) await emitFrame(el as HTMLIFrameElement, style, box);
       return;
     }
 
@@ -1589,7 +1788,7 @@ export async function analyzeLayout(
             parseFloat(css(style, `border-${side}-width`)) > 0 &&
             css(style, `border-${side}-style`) !== "none",
         );
-      if (boxed) avoid.push({ top: box.y, bottom: box.y + box.h, soft: true });
+      if (boxed) avoid.push({ top: vb.top, bottom: vb.bottom, soft: true });
     }
 
     if (
@@ -1601,7 +1800,7 @@ export async function analyzeLayout(
         style.breakInside === "avoid" ||
         style.pageBreakInside === "avoid")
     ) {
-      avoid.push({ top: box.y, bottom: box.y + box.h });
+      avoid.push({ top: vb.top, bottom: vb.bottom });
     }
 
     const pdfBreak = (el as HTMLElement).dataset?.pdfBreak;
@@ -1613,9 +1812,9 @@ export async function analyzeLayout(
       pdfBreak === "after" ||
       PAGE_BREAK.test(css(style, "break-after")) ||
       PAGE_BREAK.test(css(style, "page-break-after"));
-    if (forcedBefore && el !== root && box.h >= 0) breaks.push(box.y);
+    if (forcedBefore && el !== root && box.h >= 0) breaks.push(vb.top);
 
-    if (el.id && linkedIds.has(el.id)) anchors[el.id] ??= box.y;
+    if (el.id && linkedIds.has(el.id)) anchors[el.id] ??= vb.top;
 
     const heading = /^h([1-6])$/.exec(tag);
     if (heading && painted) {
@@ -1623,19 +1822,22 @@ export async function analyzeLayout(
         .replace(/\s+/g, " ")
         .trim();
       if (text)
-        headings.push({ level: Number(heading[1]), text: text.slice(0, 200), y: box.y });
+        headings.push({ level: Number(heading[1]), text: text.slice(0, 200), y: vb.top });
     }
 
     if (tag === "table" && painted) {
       const head = (el as HTMLTableElement).tHead;
       if (head && head.rows.length) {
         const h = rel(head.getBoundingClientRect());
-        if (h.h > 0)
+        const hb = band(h.y, h.y + h.h, h.x, h.x + h.w);
+        // A header repeated inside a transform (a shrunk wide table) would need the transform
+        // too; repeat only untransformed ones.
+        if (h.h > 0 && !transformStack.length)
           repeats.push({
-            top: box.y,
-            bottom: box.y + box.h,
-            headTop: h.y,
-            headBottom: h.y + h.h,
+            top: vb.top,
+            bottom: vb.bottom,
+            headTop: hb.top,
+            headBottom: hb.bottom,
           });
       }
     }
@@ -1691,9 +1893,9 @@ export async function analyzeLayout(
         /^avoid/.test(css(style, "break-after")) ||
         css(style, "page-break-after") === "avoid")
     ) {
-      keepFrom = { top: box.y, after: box.y + box.h };
+      keepFrom = { top: vb.top, after: vb.bottom };
     }
-    if (forcedAfter && el !== root) breaks.push(box.y + box.h);
+    if (forcedAfter && el !== root) breaks.push(vb.bottom);
   }
 
   await visit(root, 1);

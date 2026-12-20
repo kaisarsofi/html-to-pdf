@@ -88,3 +88,84 @@ export function rasterizeWord(
     return null;
   }
 }
+
+export type Shadow = { dx: number; dy: number; blur: number; color: string };
+
+/** The computed `text-shadow` as a list (painted last to first), or [] for none. */
+export function parseTextShadow(value: string): Shadow[] {
+  if (!value || value === "none") return [];
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  const out: Shadow[] = [];
+  for (const part of parts) {
+    const color = /([a-z-]+\([^)]*\)|#[0-9a-f]{3,8}\b|\b(?:transparent|currentcolor|[a-z]+)\b(?![\d.]))/i.exec(part.replace(/-?[\d.]+px/g, " "));
+    const lengths = [...part.matchAll(/(-?[\d.]+)px/g)].map((m) => parseFloat(m[1]!));
+    if (lengths.length < 2) continue;
+    out.push({ dx: lengths[0]!, dy: lengths[1]!, blur: Math.max(0, lengths[2] ?? 0), color: color ? color[1]!.trim() : "black" });
+  }
+  return out;
+}
+
+/**
+ * The text's shadows, without the text, as a picture covering `box` grown by `pad` on every side.
+ * The browser draws them, so the blur is the real one; the text itself stays real text.
+ */
+export function rasterizeShadows(
+  doc: Document,
+  text: string,
+  style: RasterStyle,
+  box: { w: number; h: number },
+  ascent: number,
+  shadows: Shadow[],
+  scale: number,
+): { bytes: Uint8Array; pad: number } | null {
+  const pad = Math.ceil(Math.max(...shadows.map((s) => s.blur * 1.5 + Math.max(Math.abs(s.dx), Math.abs(s.dy)))) + 1);
+  const W = box.w + pad * 2;
+  const H = box.h + pad * 2;
+  const w = Math.max(1, Math.ceil(W * scale));
+  const h = Math.max(1, Math.ceil(H * scale));
+  if (w * h > 16_000_000) return null;
+  canvas ||= doc.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.font = style.font;
+  ctx.fillStyle = "#000";
+  ctx.textBaseline = "alphabetic";
+  ctx.direction = style.direction;
+  ctx.textAlign = style.direction === "rtl" ? "right" : "left";
+  const c = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+  if ("letterSpacing" in c && style.letterSpacing && style.letterSpacing !== "normal") c.letterSpacing = style.letterSpacing;
+  // The text is drawn out of the picture and only its shadow is shifted into it. Shadow offsets
+  // and blur are in device pixels, untouched by the transform.
+  const away = W + 10;
+  for (const s of [...shadows].reverse()) {
+    ctx.shadowColor = s.color;
+    ctx.shadowBlur = s.blur * scale;
+    ctx.shadowOffsetX = (s.dx + away) * scale;
+    ctx.shadowOffsetY = s.dy * scale;
+    ctx.fillText(text, pad - away + (style.direction === "rtl" ? box.w : 0), pad + ascent);
+  }
+  try {
+    const url = canvas.toDataURL("image/png");
+    const bin = atob(url.slice(url.indexOf(",") + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { bytes, pad };
+  } catch {
+    return null;
+  }
+}

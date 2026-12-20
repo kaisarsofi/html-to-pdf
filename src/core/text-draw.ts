@@ -35,7 +35,12 @@ export type DrawExtras = {
   targetWidthPt?: number;
   /** An outline around the glyphs (-webkit-text-stroke), in points. */
   stroke?: { widthPt: number; color: { r: number; g: number; b: number } };
+  /** Small capitals: lowercase letters ("lower") or all letters ("all") drawn as smaller capitals. */
+  smallCaps?: "lower" | "all";
 };
+
+/** How big a synthesised small capital is, relative to the font size (what browsers use). */
+const SMALL_CAP = 0.7;
 
 /**
  * @param x left edge, PDF points
@@ -53,14 +58,25 @@ export function drawRunText(
   const color = rgb(run.color.r, run.color.g, run.color.b);
   let spacing = extras.letterSpacingPt || 0;
 
-  // Group consecutive characters by the face that draws them.
-  const parts: { font: PDFFont; text: string }[] = [];
+  // Group consecutive characters by the face that draws them (and, for small caps, their size).
+  const parts: { font: PDFFont; text: string; size: number }[] = [];
+  let size = run.fontSizePt;
   const push = (font: PDFFont, ch: string) => {
     const last = parts[parts.length - 1];
-    if (last && last.font === font) last.text += ch;
-    else parts.push({ font, text: ch });
+    if (last && last.font === font && last.size === size) last.text += ch;
+    else parts.push({ font, text: ch, size });
   };
-  for (const ch of run.text) {
+  for (const raw of run.text) {
+    let ch = raw;
+    size = run.fontSizePt;
+    if (extras.smallCaps) {
+      const upper = raw.toUpperCase();
+      const lower = upper !== raw;
+      if (lower || (extras.smallCaps === "all" && raw.toLowerCase() !== raw)) {
+        size = run.fontSizePt * SMALL_CAP;
+        if (upper.length === 1) ch = upper;
+      }
+    }
     const cp = ch.codePointAt(0)!;
     if (fonts.canDraw(main, cp)) {
       push(main, ch);
@@ -86,7 +102,7 @@ export function drawRunText(
   if (extras.targetWidthPt && chars > 1) {
     const natural =
       parts.reduce(
-        (w, part) => w + part.font.widthOfTextAtSize(part.text, run.fontSizePt),
+        (w, part) => w + part.font.widthOfTextAtSize(part.text, part.size),
         0,
       ) +
       spacing * chars;
@@ -112,11 +128,11 @@ export function drawRunText(
       setLineWidth(stroke.widthPt),
     );
   }
-  for (const { font, text } of parts) {
+  for (const { font, text, size: partSize } of parts) {
     page.drawText(text, {
       x,
       y,
-      size: run.fontSizePt,
+      size: partSize,
       font,
       color,
       ...(extras.opacity !== undefined && extras.opacity < 1
@@ -124,7 +140,7 @@ export function drawRunText(
         : {}),
     });
     x +=
-      font.widthOfTextAtSize(text, run.fontSizePt) + spacing * [...text].length;
+      font.widthOfTextAtSize(text, partSize) + spacing * [...text].length;
   }
   if (stroke) page.pushOperators(popGraphicsState());
   if (spacing) page.pushOperators(setCharacterSpacing(0));

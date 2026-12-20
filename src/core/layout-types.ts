@@ -86,6 +86,8 @@ export type TextInfo = RunStyle & {
   decoThickness?: number;
   /** -webkit-text-stroke: width in CSS px and colour; with a transparent fill, only the outline */
   stroke?: { w: number; color: Rgba };
+  /** font-variant: small-caps ("lower": lowercase letters as small capitals) or all-small-caps ("all") */
+  smallCaps?: "lower" | "all";
   visible: boolean;
 };
 
