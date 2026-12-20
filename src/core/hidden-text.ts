@@ -66,7 +66,10 @@ export function createHiddenText(pdfDoc: PDFDocument) {
    * `width` (all in PDF points), at `size` points.
    */
   function draw(page: PDFPage, text: string, x: number, y: number, width: number, size: number): void {
-    const chars = [...text];
+    // PDF text is in visual order: viewers reverse right-to-left runs back when copying. A word
+    // of only right-to-left letters (Arabic, Hebrew) is therefore stored reversed.
+    const rtl = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u.test(text) && !/[A-Za-z\u00C0-\u024F\u0370-\u052F\u3040-\u9FFF\uAC00-\uD7AF]/u.test(text);
+    const chars = rtl ? [...text].reverse() : [...text];
     if (!chars.length || width <= 0 || size <= 0) return;
     // Consecutive characters in the same font are one run.
     const runs: { font: Font; codes: number[] }[] = [];

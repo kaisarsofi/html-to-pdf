@@ -166,11 +166,16 @@ export async function createDesktopRender(
     root.style.flex = "none";
     root.style.margin = "0";
     parent.appendChild(root);
+    // A template kept hidden on screen (display: none, the hidden attribute) is shown in the copy.
+    root.removeAttribute("hidden");
+    if (doc.defaultView!.getComputedStyle(root).display === "none") root.style.display = "block";
+    if (doc.defaultView!.getComputedStyle(root).visibility === "hidden") root.style.visibility = "visible";
 
     await doc.fonts?.ready;
     await Promise.all(
       Array.from(root.querySelectorAll("img")).map(whenImageReady),
     );
+    if (config.expandScrollAreas) expandScrollAreas(root);
     // ::before / ::after become real elements, so they can be measured and drawn.
     materializePseudoElements(root);
     await Promise.all(
@@ -228,4 +233,21 @@ function copyLiveState(source: Element, copy: Element): void {
       }
     }
   });
+}
+
+/**
+ * Unrolls boxes that scroll vertically, so the PDF has everything a reader could scroll to. Boxes
+ * that clip on purpose (overflow: hidden, clip) are left alone. Outermost first, so an inner box
+ * is measured once its container has grown.
+ */
+function expandScrollAreas(root: HTMLElement): void {
+  const win = root.ownerDocument.defaultView!;
+  for (const el of [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))]) {
+    const s = win.getComputedStyle(el);
+    if (!/^(auto|scroll|overlay)$/.test(s.overflowY)) continue;
+    if (el.scrollHeight <= el.clientHeight + 1) continue;
+    el.style.setProperty("overflow-y", "visible", "important");
+    el.style.setProperty("height", "auto", "important");
+    el.style.setProperty("max-height", "none", "important");
+  }
 }

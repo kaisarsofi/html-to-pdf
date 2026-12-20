@@ -182,6 +182,7 @@ export async function prepareImageBytes(
     }
   }
   bitmap?.close?.();
+  if (!kind && canDecode && looksLikeSvg(blob, original)) return rasterizeSvg(original, requiredWidth);
   if (!kind) throw new Error("unsupported image format");
   return { bytes: original, kind };
 }
@@ -296,4 +297,40 @@ export function createImageEmbedder(
   }
 
   return { embed, finish };
+}
+
+function looksLikeSvg(blob: Blob, bytes: Uint8Array): boolean {
+  if (/svg/i.test(blob.type)) return true;
+  const head = new TextDecoder().decode(bytes.subarray(0, 512));
+  return /<svg[\s>]/i.test(head);
+}
+
+/**
+ * An SVG image (a logo, an icon). createImageBitmap does not take SVG, so it is decoded by an
+ * <img> and drawn at the width the page needs (at least twice its own size), as a PNG.
+ */
+async function rasterizeSvg(
+  bytes: Uint8Array,
+  requiredWidth: number | undefined,
+): Promise<{ bytes: Uint8Array; kind: "png" }> {
+  // A data: URL, not a blob: URL: WebKit will not load SVG from a blob.
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const url = `data:image/svg+xml;base64,${btoa(bin)}`;
+  {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const naturalW = img.naturalWidth || 300;
+    const naturalH = img.naturalHeight || 150;
+    const width = Math.min(4096, Math.max(1, Math.round(Math.max(requiredWidth ?? 0, naturalW * 2))));
+    const height = Math.max(1, Math.round((naturalH * width) / naturalW));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d")!.drawImage(img, 0, 0, width, height);
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) throw new Error("the SVG could not be drawn");
+    return { bytes: new Uint8Array(await png.arrayBuffer()), kind: "png" };
+  }
 }

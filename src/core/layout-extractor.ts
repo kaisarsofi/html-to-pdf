@@ -314,6 +314,18 @@ export async function analyzeLayout(
   /** Overflow clips in force, innermost last, in root coordinates. */
   const clipStack: (Rect & { ellipsis: boolean; ellipsisDone?: boolean })[] = [];
 
+  /** An ellipsis after the last word drawn inside `clip` (where the browser truncated, not us). */
+  function appendEllipsis(el: Element, clip: Rect): void {
+    for (let i = prims.length - 1; i >= 0; i--) {
+      const p = prims[i]!;
+      if (p.type !== "text") continue;
+      if (p.x < clip.x - 0.5 || p.y < clip.y - 0.5 || p.y > clip.y + clip.h) break;
+      const w = measureIn(win.getComputedStyle(el), "\u2026")?.width ?? p.h * 0.6;
+      prims.splice(i + 1, 0, { ...p, text: "\u2026", x: Math.min(p.x + p.w, clip.x + clip.w - w), w, raster: undefined });
+      return;
+    }
+  }
+
   /** The longest start of a word that, followed by "…", ends before `edge`. */
   function cutForEllipsis(node: Text, start: number, word: string, edge: number, info: TextInfo): { text: string; width: number } | null {
     const range = doc.createRange();
@@ -342,6 +354,15 @@ export async function analyzeLayout(
       range.setEnd(node, m.index + word.length);
       const r = range.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
+      if (r.width < 0.01) {
+        // A word with no width is truncated away (WebKit, after a text-overflow ellipsis).
+        const clip = clipStack[clipStack.length - 1];
+        if (clip?.ellipsis && !clip.ellipsisDone) {
+          clip.ellipsisDone = true;
+          appendEllipsis(el, clip);
+        }
+        continue;
+      }
 
       // A word wrapped across lines (at a hyphen, say) has one bounding box
       // spanning both. Measure it character by character and draw one fragment
@@ -1482,9 +1503,14 @@ export async function analyzeLayout(
       ms.overflowWrap = "break-word";
       ms.lineHeight = style.lineHeight;
     } else {
+      // Centred like the control's own text; flexbox rather than a box-tall line-height, which
+      // WebKit reports as tall per-word rectangles.
       ms.whiteSpace = "pre";
-      ms.lineHeight = `${cb.h}px`;
-      if (opts.center) ms.textAlign = "center";
+      ms.lineHeight = "normal";
+      ms.display = "flex";
+      ms.alignItems = "center";
+      if (opts.center) ms.justifyContent = "center";
+      else if (/right|end/.test(style.textAlign)) ms.justifyContent = "flex-end";
     }
     mirror.textContent = text;
     doc.body.appendChild(mirror);

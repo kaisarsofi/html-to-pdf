@@ -363,9 +363,10 @@ test('form fields print what the user typed, ticked and chose', async () => {
     document.querySelector('#s').selectedIndex = 1;
     document.querySelector('#c').checked = true;
   });
-  const text = allText(pdf);
+  // Spaces ignored: how pdf.js joins words depends on the engine's (tight) input-font spacing.
+  const text = allText(pdf).replace(/\s+/g, '');
   for (const want of ['Typed by user', 'Your email', 'Line one', 'Line two', 'Two', '••••••'])
-    assert.ok(text.includes(want), `"${want}" in: ${text}`);
+    assert.ok(text.includes(want.replace(/\s+/g, '')), `"${want}" in: ${text}`);
   assert.ok(!text.includes('original') && !/\bOne\b/.test(text), 'the live value, not the default');
 });
 
@@ -426,4 +427,41 @@ test('a link underline reaches the bold text inside it; line-through is drawn', 
   const styleOf = (word) => layout.styles[layout.prims.find((p) => p.type === 'text' && p.text === word).s];
   assert.equal(styleOf('Bold').underline, true);
   assert.equal(styleOf('Old').strike, true);
+});
+
+test('words in scripts no font has are drawn, and still copy as text in reading order', async () => {
+  const html = doc('<p>Arabic مرحبا بالعالم and Hebrew שלום and Chinese 你好世界 and emoji 😀 and arrow →</p>');
+  const { pdf } = await renderedPdf(html);
+  const text = allText(pdf);
+  for (const want of ['مرحبا', 'بالعالم', 'שלום', '你好世界', '😀', '→']) assert.ok(text.includes(want), `"${want}" in: ${text}`);
+  assert.ok(!text.includes('?'), text);
+});
+
+test('an SVG <img> (a logo) is embedded', async () => {
+  const svg = encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><circle cx='20' cy='20' r='18' fill='teal'/></svg>");
+  const html = doc(`<img src="data:image/svg+xml;utf8,${svg}" width="80" height="80" alt="logo">`);
+  const page = await openPage(browser, '/feature.html', { html });
+  const out = await runInPage(page, async (lib) => {
+    const warnings = [];
+    const r = await lib.generatePdf('#doc', { logWarnings: false, onWarning: (w) => warnings.push(String(w.message ?? w)) });
+    return { bytes: r.bytes, warnings: [...warnings, ...(r.warnings ?? []).map(String)] };
+  });
+  await page.context().close();
+  assert.deepEqual(out.warnings.filter((w) => /image/.test(w)), []);
+  const { PDFDocument, PDFName, PDFRawStream } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(out.bytes);
+  assert.ok(loaded.context.enumerateIndirectObjects().some(([, o]) => o instanceof PDFRawStream && o.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')));
+});
+
+test('a template hidden on screen (display: none) still makes a PDF', async () => {
+  const html = `<!doctype html><body><div id="doc" style="display:none;width:800px"><h1>Hidden invoice</h1></div></body>`;
+  const { pdf } = await renderedPdf(html);
+  assert.match(allText(pdf), /Hidden invoice/);
+});
+
+test('a scrolling panel prints in full', async () => {
+  const lines = Array.from({ length: 30 }, (_, i) => `Row ${i + 1}`).join('<br>');
+  const html = doc(`<div style="height:100px;overflow:auto">${lines}</div>`);
+  const { pdf } = await renderedPdf(html);
+  assert.match(allText(pdf), /Row 30/);
 });

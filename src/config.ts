@@ -123,6 +123,11 @@ export type RenderConfig = {
   hide?: string;
   /** Elements matching this selector (and their contents) are skipped. Default '[data-pdf-skip]'. */
   skip?: string;
+  /**
+   * A box that scrolls vertically on screen (overflow: auto or scroll, with more content than fits)
+   * is unrolled so all of its content prints. Default true. False prints only what is visible.
+   */
+  expandScrollAreas?: boolean;
 };
 
 export type ImagesConfig = {
@@ -325,6 +330,7 @@ export const RENDER_DEFAULTS: ResolvedRender = {
   theme: "light",
   hide: "[data-pdf-hide]",
   skip: "[data-pdf-skip]",
+  expandScrollAreas: true,
 };
 
 export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
