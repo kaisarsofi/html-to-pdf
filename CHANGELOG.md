@@ -16,8 +16,8 @@ All notable changes to this project are documented here. The format follows
   `limits`). Image and font URLs in it are never fetched, and only http, https, mailto and tel
   links are kept. The server can override any option the client sent.
 - **Server-started PDFs.** `pdfFromPage()` from the new `@kaisarsofi/html-to-pdf/headless` entry
-  point measures HTML or a URL in a Playwright or Puppeteer page you provide, by injecting a 17 KB
-  script, and writes the PDF in Node.
+  point measures HTML or a URL in a Playwright or Puppeteer page you provide, by injecting a 19 KB
+  (gzipped) script, and writes the PDF in Node.
 - `page.header` and `page.footer`: text in the page margins, with `{page}`, `{pages}`, `{title}`
   and `{date}` tokens.
 - A table's `<thead>` repeats at the top of each page the table continues on
@@ -28,8 +28,23 @@ All notable changes to this project are documented here. The format follows
 - A bookmark outline built from the headings (`outline`, default `<h1>`–`<h3>`).
 - `metadata`: title (default: the page's `<title>`), author, subject, keywords, creator and
   language (default: `<html lang>`).
+- Orphans and widows: a paragraph never leaves fewer than `page.orphans` lines at the foot of a
+  page or carries fewer than `page.widows` lines to the next (default 2 each).
+- Page size and margins are read from the stylesheet's `@page` rule (`size: A4 landscape`,
+  `margin: 20mm`, inside `@media print` too) when the config leaves them unset
+  (`page.cssPageRule`, default on).
+- `previewPageBreaks(element, config)` draws where the pages will break on the live page, with
+  page numbers, and returns the break positions. A development aid.
+- React bindings in the new `@kaisarsofi/html-to-pdf/react` entry point: `usePdf()` (a ref,
+  `download()`, `generate()`, busy and error state) and `<PdfButton>`. React is an optional peer
+  dependency.
+- [docs/comparison.md](./docs/comparison.md): the examples converted by this package,
+  html2pdf.js and Chrome's `page.pdf()`, measured by `npm run compare`.
+  [docs/migrating.md](./docs/migrating.md) maps html2pdf.js and `page.pdf()` options to this
+  package's.
 - Browser tests: every example and every feature is run through the real library in headless
-  Chromium and the PDFs are read back with pdf.js (`npm run test:browser`).
+  Chromium, Firefox and WebKit, and the PDFs are read back with pdf.js (`npm run test:browser`).
+- A gzipped size budget per entry point, checked in CI (`npm run size`).
 
 ### Changed
 
@@ -37,6 +52,8 @@ All notable changes to this project are documented here. The format follows
   foot of a page; it moves to the next page with the line that follows it. Set
   `page.keepHeadingsWithNext: false` for the old behaviour.
 - The PDF's producer and creator are now `@kaisarsofi/html-to-pdf`.
+- `render.hide` (`[data-pdf-hide]`) is honoured with `render: false` too: those elements are
+  skipped when the live element is measured, as they were already removed from the desktop copy.
 
 ### Fixed
 

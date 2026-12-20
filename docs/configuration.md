@@ -23,14 +23,21 @@ await downloadPdf(element, 'quote.pdf', {
 | Option | Default | |
 |---|---|---|
 | `page.mode` | `'paginated'` | `'paginated'`: regular pages of `size`, cut between lines of text, images and small cards. `'continuous'`: one tall page exactly as long as the document, for something only ever read on a screen. |
-| `page.size` | `'A4'` | `'A4'`, `'LETTER'`, or `{ width, height }` in points. Only used when paginated. |
+| `page.size` | `'A4'` | `'A4'`, `'LETTER'`, or `{ width, height }` in points. Only used when paginated. Unset, the stylesheet's `@page { size }` is used if there is one. |
 | `page.maxHeight` | none | Points. In continuous mode, a document taller than this is split into a few equally wide, tall pages. Try `1600` if a viewer scrolls a very long page jerkily. |
-| `page.margin` | `36` / `0` | Points, or `{ top, bottom, left }`. `36` for paginated, `0` for continuous (a margin there would frame the whole document rather than pad a page). |
+| `page.margin` | `36` / `0` | Points, or `{ top, bottom, left }`. `36` for paginated, `0` for continuous (a margin there would frame the whole document rather than pad a page). Unset, the stylesheet's `@page { margin }` is used if there is one. |
 | `page.background` | none | `{ r, g, b }` from 0 to 1, painted behind each page. |
 | `page.header` | none | Text in the top margin of every page. A string is centred; `{ left?, center?, right?, fontSize?, color?, fontFamily? }` places it. Tokens: `{page}`, `{pages}`, `{title}`, `{date}`. |
 | `page.footer` | none | The same, in the bottom margin. `'Page {page} of {pages}'` numbers the pages. |
 | `page.repeatTableHeaders` | `true` | Repeat a table's `<thead>` at the top of every page the table continues on. |
 | `page.keepHeadingsWithNext` | `true` | Never end a page right after a heading (or a `<thead>`, or anything with `break-after: avoid`): it moves to the next page with the line that follows it. |
+| `page.orphans` | `2` | The fewest lines of a paragraph left at the bottom of a page (1–10). |
+| `page.widows` | `2` | The fewest lines of a paragraph carried to the top of the next page (1–10). |
+| `page.cssPageRule` | `true` | Read size and margins from the stylesheet's `@page` rule when `size` and `margin` are unset. `false` ignores it. |
+
+The stylesheet's `@page` rule is read the way a browser's print would read it: `size: A4`,
+`size: letter landscape`, `size: 210mm 297mm` and `margin: 20mm 15mm` all work, inside
+`@media print` too. Options you set always win over the stylesheet.
 
 Headers and footers are drawn centred in the margin, in `'Helvetica, sans-serif'` at 9pt in grey
 unless you say otherwise. Give `fontFamily` one of the document's own fonts to match it. Make
@@ -56,6 +63,7 @@ Breaks follow CSS where it has an opinion and the measured geometry everywhere e
 | `break-after: page`, `page-break-after: always`, `data-pdf-break="after"` | A new page starts after this element. |
 | `break-inside: avoid`, `page-break-inside: avoid`, `data-pdf-break="avoid"` | Keep this block whole if it fits on a page. |
 | `break-after: avoid` | Keep this element on the same page as the line that follows it. Headings do this by default. |
+| `orphans`, `widows` (per paragraph) | Not read from CSS yet: use `page.orphans` / `page.widows`. |
 | `<tr>`, `<li>`, `<figure>`, small boxed cards | Kept whole automatically. |
 
 ## Rendering

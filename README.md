@@ -69,10 +69,27 @@ await downloadPdf('#report', 'report.pdf', {
 - Headers and footers with page numbers, in every page's margin.
 - A long table repeats its `<thead>` at the top of each page it continues on.
 - A heading never sits alone at the foot of a page; it moves on with the line it introduces.
+- No paragraph leaves a single line behind at the foot of a page or carries one alone to the next
+  (orphans and widows, 2 lines by default).
+- Page size and margins come from your stylesheet's `@page` rule when you don't set them.
 - CSS `break-before: page` and `break-after: page` start a new page, `break-inside: avoid` keeps a
   block whole.
 - Links to `#section` jump to the right page; headings become the PDF's bookmark outline; the
   title, author and language are set for viewers, search and screen readers.
+
+While you tune a layout, `previewPageBreaks('#report')` draws where each page will break on the
+live page, so you can see the effect of a `break-before` without downloading a PDF.
+
+### React
+
+```tsx
+import { PdfButton } from '@kaisarsofi/html-to-pdf/react';
+
+<PdfButton target="#invoice" filename="invoice.pdf" busyLabel="Preparing…">Download PDF</PdfButton>
+```
+
+`usePdf()` gives you a `ref`, `download()`, `generate()` and `busy` / `error` state for your own
+button. See [frameworks](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/frameworks.md#react).
 
 ## On a server
 
@@ -134,6 +151,8 @@ const { bytes, pageCount, warnings, notes } = await generatePdf('#invoice');
 | [Images](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/images.md) | The cross-origin problem, and both ways out |
 | [How it works](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/how-it-works.md) | The four passes, and which of them run on a server |
 | [Troubleshooting](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/troubleshooting.md) | Failure modes, in the order people hit them |
+| [Comparison](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/comparison.md) | Measured against html2pdf.js and Chrome's `page.pdf()` on the examples |
+| [Migrating](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/migrating.md) | From html2pdf.js and from Puppeteer's `page.pdf()`, option by option |
 
 Run the examples with `npm run build && python3 scripts/serve.py`, then open
 <http://localhost:4173/examples/>. `npm run test:all` runs the unit tests and the browser tests
@@ -144,7 +163,9 @@ Plans are in [ROADMAP.md](./ROADMAP.md).
 
 Measuring needs a browser: the user's, or a headless page for server-started PDFs. Inset shadows,
 `clip-path: url()`, `calc()` / `var()` shapes, `backdrop-filter` and `::before` / `::after`
-content are skipped; radial and conic gradients are approximated. The npm package is about 1.7 MB compressed. Bundled Inter and Noto Sans fonts load only when a PDF needs them.
+content are skipped; radial and conic gradients are approximated. In a bundled app, about 215 KB gzipped loads before the first PDF (checked in CI); fontkit and the
+bundled Inter and Noto Sans fonts load only when a PDF needs them. The npm package is about 1.7 MB
+compressed, almost all of it those fonts.
 
 ## License
 

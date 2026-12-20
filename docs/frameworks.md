@@ -5,37 +5,59 @@ the same idea: call it from an event handler, on an element that is already on s
 
 ## React
 
+The `/react` entry has a hook and a button. React 17 or later.
+
 ```tsx
-import { useRef, useState } from 'react';
-import { downloadPdf } from '@kaisarsofi/html-to-pdf';
+import { PdfButton } from '@kaisarsofi/html-to-pdf/react';
 
 export function Invoice() {
-  const ref = useRef<HTMLDivElement>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function save() {
-    if (!ref.current) return;
-    setBusy(true);
-    try {
-      await downloadPdf(ref.current, 'invoice.pdf');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <>
-      <button onClick={save} disabled={busy} data-pdf-hide>
-        {busy ? 'Preparing…' : 'Download PDF'}
-      </button>
-      <div ref={ref}>{/* … */}</div>
+      <PdfButton target="#invoice" filename="invoice.pdf" busyLabel="Preparing…">
+        Download PDF
+      </PdfButton>
+      <div id="invoice">{/* … */}</div>
     </>
   );
 }
 ```
 
-`data-pdf-hide` on the button keeps it out of the PDF. The element must be rendered and
-visible when you call: a `display: none` element has no layout to copy.
+`PdfButton` is a `<button>`: any button prop passes through. It is disabled while working, marked
+`data-pdf-hide` so it never appears in its own PDF, and calls `onDone(result)` or
+`onError(error)`. `target` is a selector or a ref.
+
+For your own button, or to upload the PDF instead of saving it, use the hook:
+
+```tsx
+import { usePdf } from '@kaisarsofi/html-to-pdf/react';
+
+export function Report() {
+  const pdf = usePdf<HTMLDivElement>({ page: { footer: 'Page {page} of {pages}' } });
+
+  async function upload() {
+    const result = await pdf.generate();
+    if (result) await fetch('/api/reports', { method: 'POST', body: result.bytes });
+  }
+
+  return (
+    <>
+      <button onClick={() => pdf.download('report.pdf')} disabled={pdf.busy} data-pdf-hide>
+        {pdf.busy ? 'Preparing…' : 'Download PDF'}
+      </button>
+      <button onClick={upload} disabled={pdf.busy} data-pdf-hide>Save to account</button>
+      {pdf.error && <p role="alert">{pdf.error.message}</p>}
+      <div ref={pdf.ref}>{/* … */}</div>
+    </>
+  );
+}
+```
+
+The hook's config is the default for every call; a call's own config is merged over it. Errors
+are caught into `error` (the call resolves to `null`) and `status` is `'idle'`, `'working'`,
+`'done'` or `'error'`. The element must be rendered and visible when you call: a `display: none`
+element has no layout to copy.
+
+Without the `/react` entry, call `downloadPdf(ref.current, 'invoice.pdf')` from any click handler.
 
 ## Next.js
 

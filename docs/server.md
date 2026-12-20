@@ -23,8 +23,9 @@ All three produce the same PDF because the writing code is the same in each.
 The user's browser has already laid the page out, so it measures and sends the layout as JSON.
 Your server writes the PDF with no browser, which makes this the cheapest way to make PDFs on a
 server: a Node function and no Chromium. Writing the nine example documents (one to three pages each)
-took 4–182 ms each in Node 22 on an Apple-silicon laptop. Their layouts were 110–840 KB of JSON,
-which compresses well, so send it gzipped if your stack does not already.
+took 4–182 ms each in Node 22 on an Apple-silicon laptop. Their layouts were 25–182 KB of JSON,
+4–38 KB gzipped, plus the bytes of any web font the page uses (Inter is ~160 KB, which the server
+can supply instead: see `fonts` below). Send the layout gzipped if your stack does not already.
 
 ```ts
 // In the browser
@@ -123,7 +124,7 @@ await renderLayout(body, {
 ## Your server starts it: a headless page measures
 
 With no user browser to measure in, bring a headless one. `pdfFromPage` loads your HTML into a
-Playwright or Puppeteer page, injects a 17 KB measuring script, and writes the PDF in Node with
+Playwright or Puppeteer page, injects a 19 KB (gzipped) measuring script, and writes the PDF in Node with
 the same code as above. You can't measure a document without a layout engine; this keeps the
 browser's job to the minimum.
 

@@ -30,8 +30,11 @@ This package measures first and draws second, in the page you are already on.
    position no line, row, image or card straddles. Nothing is cut, and a page is only closed
    when the next piece genuinely does not fit, so there is no unexplained blank space either.
    CSS `break-before` / `break-after: page` force a break; a heading stays with the line after
-   it; a table that continues onto a new page gets its `<thead>` repeated at the top, with room
-   reserved for it. This is the default. `page.mode: 'continuous'` skips the step entirely and
+   it; a paragraph keeps at least two lines on each side of a break (orphans and widows); a
+   table that continues onto a new page gets its `<thead>` repeated at the top, with room
+   reserved for it. The page size and margins come from the config, or else from the
+   stylesheet's `@page` rule. `previewPageBreaks()` runs this step on the live page and draws
+   the result. This is the default. `page.mode: 'continuous'` skips the step entirely and
    makes one page exactly as tall as the document.
 
 4. **Write.** Primitives are drawn into a real PDF with `pdf-lib`: vector shapes, embedded
@@ -46,7 +49,9 @@ whole premise: measure what the browser did rather than reimplement CSS. So meas
 happens in a browser.
 
 Steps 3 and 4 need nothing but the measurements. `extractLayout()` stops after step 2 and returns
-the measurements as JSON, with the images and fonts they need inside. `renderLayout()` runs steps
+the measurements as JSON, with the images and fonts they need inside. The JSON is compact: each
+text style is sent once and words refer to it by number, repeated borders, corners and colours
+are shared the same way, and coordinates are rounded to a thousandth of a pixel. `renderLayout()` runs steps
 3 and 4 on that JSON in any JavaScript runtime. `generatePdf` is the two run back to back, so a
 PDF written on a server is the same PDF the browser would have written.
 
