@@ -34,7 +34,9 @@ import {
   type Radii,
 } from "./layout-math.js";
 import type { AvoidBand } from "./page-breaker.js";
-import { parseSvgPath } from "./svg-path.js";
+import { parseSvgPath, type PathSegment } from "./svg-path.js";
+import { markerFor, ordinalOf } from "./markers.js";
+import { mayNeedRaster, rasterizeWord } from "./raster-text.js";
 import {
   isScopePrim,
   type Heading,
@@ -101,6 +103,12 @@ async function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
 export type ExtractOptions = {
   /** Elements matching this selector (and their contents) are left out of the PDF. */
   skip?: string;
+  /**
+   * Also draw words that may lack a font as pictures (see raster-text.ts). `covered` says which
+   * extra code points a font the PDF will have is known to draw; `scale` is device pixels per CSS
+   * px; at most `max` words are drawn.
+   */
+  rasterText?: { covered?: (cp: number) => boolean; scale?: number; max?: number } | false;
 };
 
 export async function analyzeLayout(
@@ -186,21 +194,139 @@ export async function analyzeLayout(
     if (hit) return hit;
     const s = win.getComputedStyle(el);
     const ls = parseFloat(s.letterSpacing);
+    const deco = decorationOf(el);
+    const sx = s as CSSStyleDeclaration & { webkitTextFillColor?: string; webkitTextStrokeWidth?: string; webkitTextStrokeColor?: string };
+    let color = parseCssColor(sx.webkitTextFillColor || s.color);
+    if (color.a === 0) {
+      // Gradient text (background-clip: text): drawn in the gradient's average colour.
+      const fill = clippedGradientColor(el);
+      if (fill) color = fill;
+    }
+    const strokeW = parseFloat(sx.webkitTextStrokeWidth || "0");
     const info: TextInfo = {
       fontSizePt: parseFloat(s.fontSize) * PX_TO_PT,
       bold: Number(s.fontWeight) >= 600 || s.fontWeight === "bold",
       italic: s.fontStyle === "italic",
       fontFamily: s.fontFamily,
       fontWeight: s.fontWeight,
-      color: parseCssColor(s.color),
+      color,
       ascent: ascentOf(s),
       letterSpacingPt: Number.isFinite(ls) ? ls * PX_TO_PT : 0,
       transform: s.textTransform,
-      underline: (s.textDecorationLine || "").includes("underline"),
+      underline: deco.underline,
+      ...(deco.strike ? { strike: true } : {}),
+      ...(deco.overline ? { overline: true } : {}),
+      ...(deco.color ? { decoColor: deco.color } : {}),
+      ...(deco.thickness ? { decoThickness: deco.thickness } : {}),
+      ...(strokeW > 0 ? { stroke: { w: strokeW, color: parseCssColor(sx.webkitTextStrokeColor || s.color) } } : {}),
       visible: s.visibility !== "hidden",
     };
     textStyleCache.set(el, info);
     return info;
+  }
+
+  type Deco = { underline: boolean; strike: boolean; overline: boolean; color?: TextInfo["color"]; thickness?: number };
+  const decoCache = new WeakMap<Element, Deco>();
+  /**
+   * The decorations drawn on an element's text: its own `text-decoration` and every ancestor's
+   * (CSS propagates them to all in-flow descendants: the underline of an <a> runs under its <strong>),
+   * up to an inline-block, float or positioned box, which they do not reach.
+   */
+  function decorationOf(el: Element): Deco {
+    const hit = decoCache.get(el);
+    if (hit) return hit;
+    const s = win.getComputedStyle(el);
+    const own = s.textDecorationLine || "none";
+    const atomic =
+      el === root ||
+      /^inline-(block|flex|grid|table)$/.test(s.display) ||
+      s.float !== "none" ||
+      s.position === "absolute" ||
+      s.position === "fixed";
+    const inherited: Deco = !atomic && el.parentElement ? decorationOf(el.parentElement) : { underline: false, strike: false, overline: false };
+    const deco: Deco = { ...inherited };
+    if (own !== "none") {
+      deco.underline ||= own.includes("underline");
+      deco.strike ||= own.includes("line-through");
+      deco.overline ||= own.includes("overline");
+      const c = parseCssColor(s.textDecorationColor || s.color);
+      const textColor = parseCssColor(s.color);
+      deco.color = c.r !== textColor.r || c.g !== textColor.g || c.b !== textColor.b || c.a !== textColor.a ? c : undefined;
+      const t = parseFloat(s.textDecorationThickness);
+      deco.thickness = Number.isFinite(t) && t > 0 ? t : undefined;
+      if (s.textDecorationStyle && s.textDecorationStyle !== "solid")
+        noteOnce("deco-style", `text-decoration-style "${s.textDecorationStyle}" is drawn as a solid line`);
+    }
+    decoCache.set(el, deco);
+    return deco;
+  }
+
+  /** For gradient text: the average colour of the gradient an ancestor clips to its text. */
+  function clippedGradientColor(el: Element): TextInfo["color"] | null {
+    for (let e: Element | null = el; e; e = e === root ? null : e.parentElement) {
+      const s = win.getComputedStyle(e);
+      const clip = s.backgroundClip || (s as unknown as { webkitBackgroundClip?: string }).webkitBackgroundClip || "";
+      if (!clip.includes("text")) continue;
+      const colors = [...(s.backgroundImage || "").matchAll(/(rgba?\([^)]*\)|oklch\([^)]*\)|oklab\([^)]*\)|lab\([^)]*\)|lch\([^)]*\)|color\([^)]*\)|#[0-9a-f]{3,8}\b)/gi)].map((m) => parseCssColor(m[1]!));
+      const solid = parseCssColor(s.backgroundColor);
+      const list = colors.length ? colors : solid.a > 0 ? [solid] : [];
+      if (!list.length) return null;
+      const avg = (k: "r" | "g" | "b") => list.reduce((n, c) => n + c[k], 0) / list.length;
+      return { r: avg("r"), g: avg("g"), b: avg("b"), a: 1 };
+    }
+    return null;
+  }
+
+  let rasterCount = 0;
+  /** The word as a picture, when some character of it may have no font in the PDF. */
+  function rasterFor(text: string, s: CSSStyleDeclaration, box: Rect, ascent: number): Uint8Array | undefined {
+    const opt = options.rasterText;
+    if (!opt || !mayNeedRaster(text, opt.covered)) return undefined;
+    if (rasterCount >= (opt.max ?? 5000)) {
+      noteOnce("raster-max", "more words than the limit needed drawing as pictures; the rest may show as \"?\"");
+      return undefined;
+    }
+    rasterCount++;
+    noteOnce(
+      "raster",
+      "some text uses characters no embedded font has (emoji, or a script whose font is the computer's own); " +
+        "where no font in the PDF can draw a word it is drawn as a picture, with its text attached for copy and search. " +
+        "Pass a font that has them in \"fallbackFonts\" for real text.",
+    );
+    const c = parseCssColor(s.color);
+    return (
+      rasterizeWord(
+        doc,
+        text,
+        {
+          font: `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`,
+          color: `rgb(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)})`,
+          letterSpacing: s.letterSpacing,
+          direction: s.direction === "rtl" ? "rtl" : "ltr",
+        },
+        box,
+        ascent,
+        opt.scale ?? 3,
+      ) ?? undefined
+    );
+  }
+
+  /** Overflow clips in force, innermost last, in root coordinates. */
+  const clipStack: (Rect & { ellipsis: boolean; ellipsisDone?: boolean })[] = [];
+
+  /** The longest start of a word that, followed by "…", ends before `edge`. */
+  function cutForEllipsis(node: Text, start: number, word: string, edge: number, info: TextInfo): { text: string; width: number } | null {
+    const range = doc.createRange();
+    const ell = measureIn(win.getComputedStyle(node.parentElement!), "\u2026")?.width ?? info.fontSizePt;
+    let first = 0;
+    for (let i = word.length; i > 0; i--) {
+      range.setStart(node, start);
+      range.setEnd(node, start + i);
+      const r = rel(range.getBoundingClientRect());
+      if (!first) first = r.x;
+      if (r.x + r.w + ell <= edge + 0.5) return { text: word.slice(0, i), width: r.w + ell };
+    }
+    return word.length ? { text: "", width: ell } : null;
   }
 
   function emitText(node: Text, el: Element, alpha: number): void {
@@ -261,13 +387,30 @@ export async function analyzeLayout(
           width: piece.right - piece.left,
           height: piece.bottom - piece.top,
         });
+        let text = transformText(piece.text, info.transform);
+        const clip = clipStack[clipStack.length - 1];
+        if (clip) {
+          // Clipped out of sight: not drawn, and not left behind as invisible, selectable text.
+          if (box.x >= clip.x + clip.w - 0.5 || box.x + box.w <= clip.x + 0.5 || box.y >= clip.y + clip.h - 0.5 || box.y + box.h <= clip.y + 0.5) continue;
+          // text-overflow: ellipsis: the word crossing the edge is cut and ends in "…".
+          if (clip.ellipsis && box.x + box.w > clip.x + clip.w + 0.5) {
+            if (clip.ellipsisDone) continue;
+            clip.ellipsisDone = true;
+            const cut = cutForEllipsis(node, m.index, piece.text, clip.x + clip.w, info);
+            if (cut === null) continue;
+            text = transformText(cut.text, info.transform) + "\u2026";
+            box.w = cut.width;
+          }
+        }
+        const raster = rasterFor(text, win.getComputedStyle(el), box, info.ascent);
         prims.push({
           type: "text",
-          text: transformText(piece.text, info.transform),
+          text,
           ...box,
           baseline: box.y + info.ascent,
           style: info,
           alpha,
+          ...(raster ? { raster } : {}),
         });
         placed(box.y, box.y + box.h);
         wordOf(el, box.y, box.h);
@@ -524,9 +667,14 @@ export async function analyzeLayout(
   ): Promise<Radii> {
     const radii = radiiOf(style, box);
     emitShadows(style, box, radii, alpha);
-    const bg = parseCssColor(css(style, "background-color"));
-    if (bg.a > 0) prims.push({ type: "rect", ...box, radii, color: bg, alpha });
-    await emitBackgroundLayers(style, box, radii, alpha);
+    // background-clip: text paints the background only inside the glyphs: the text gets its colour
+    // (see clippedGradientColor) and the box gets no background.
+    const clipText = /text/.test(css(style, "background-clip") || css(style, "-webkit-background-clip") || "");
+    if (!clipText) {
+      const bg = parseCssColor(css(style, "background-color"));
+      if (bg.a > 0) prims.push({ type: "rect", ...box, radii, color: bg, alpha });
+      await emitBackgroundLayers(style, box, radii, alpha);
+    }
     emitBorder(style, box, radii, alpha);
     return radii;
   }
@@ -894,6 +1042,9 @@ export async function analyzeLayout(
       clone.setAttribute("width", String(box.w));
       clone.setAttribute("height", String(box.h));
       clone.style.color = style.color;
+      // Serialised on its own, the SVG would lose the page's inherited font.
+      for (const prop of ["font-family", "font-size", "font-weight", "font-style"])
+        if (!clone.style.getPropertyValue(prop)) clone.style.setProperty(prop, style.getPropertyValue(prop));
       clone.removeAttribute("class");
       const markup = new win.XMLSerializer().serializeToString(clone);
       const img = new win.Image();
@@ -1047,6 +1198,305 @@ export async function analyzeLayout(
     };
   }
 
+
+  // ---- Things the browser paints that are not in the DOM as text ----------------------------
+
+  const px = (v: string) => parseFloat(v) || 0;
+  /** The element's content box (inside its border and padding), relative to the root. */
+  function contentBox(style: CSSStyleDeclaration, box: Rect): Rect {
+    const l = px(style.borderLeftWidth) + px(style.paddingLeft);
+    const t = px(style.borderTopWidth) + px(style.paddingTop);
+    const r = px(style.borderRightWidth) + px(style.paddingRight);
+    const b = px(style.borderBottomWidth) + px(style.paddingBottom);
+    return { x: box.x + l, y: box.y + t, w: Math.max(0, box.w - l - r), h: Math.max(0, box.h - t - b) };
+  }
+
+  const vectorOf = (shapes: VectorShape[], box: Rect, alpha: number): VectorPrim => ({
+    type: "vector",
+    ...box,
+    alpha,
+    userToPx: { sx: 1, sy: 1, tx: 0, ty: 0 },
+    shapes,
+  });
+  const shape = (segments: PathSegment[], fill: VectorShape["fill"], stroke: VectorShape["stroke"] = null, strokeWidth = 0): VectorShape => ({
+    segments,
+    matrix: [1, 0, 0, 1, 0, 0],
+    fill,
+    stroke,
+    strokeWidth,
+    cap: "round",
+    join: "round",
+    evenOdd: false,
+    dash: null,
+    opacity: 1,
+  });
+  /** An ellipse filling a box, as four Bezier arcs. */
+  function ellipse(b: Rect): PathSegment[] {
+    const k = 0.5523;
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, rx = b.w / 2, ry = b.h / 2;
+    return [
+      { op: "M", x: cx + rx, y: cy },
+      { op: "C", x1: cx + rx, y1: cy + k * ry, x2: cx + k * rx, y2: cy + ry, x: cx, y: cy + ry },
+      { op: "C", x1: cx - k * rx, y1: cy + ry, x2: cx - rx, y2: cy + k * ry, x: cx - rx, y: cy },
+      { op: "C", x1: cx - rx, y1: cy - k * ry, x2: cx - k * rx, y2: cy - ry, x: cx, y: cy - ry },
+      { op: "C", x1: cx + k * rx, y1: cy - ry, x2: cx + rx, y2: cy - k * ry, x: cx + rx, y: cy },
+      { op: "Z" } as PathSegment,
+    ];
+  }
+  const polygon = (points: [number, number][]): PathSegment[] => [
+    ...points.map(([x, y], i) => ({ op: i ? "L" : "M", x, y }) as PathSegment),
+    { op: "Z" } as PathSegment,
+  ];
+
+  /** The first line of text inside an element: where it starts and where its baseline is. */
+  function firstLine(el: Element): { left: number; right: number; top: number; baseline: number } | null {
+    const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+    const range = doc.createRange();
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const text = n.textContent ?? "";
+      const i = text.search(/\S/);
+      if (i < 0) continue;
+      const parent = n.parentElement;
+      if (!parent || win.getComputedStyle(parent).display === "none") continue;
+      range.setStart(n, i);
+      range.setEnd(n, i + 1);
+      const r = range.getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      const box = rel(r);
+      return { left: box.x, right: box.x + box.w, top: box.y, baseline: box.y + ascentOf(win.getComputedStyle(parent)) };
+    }
+    return null;
+  }
+
+  let markerCtx: CanvasRenderingContext2D | null = null;
+  function measureIn(style: CSSStyleDeclaration, text: string) {
+    markerCtx ||= doc.createElement("canvas").getContext("2d");
+    if (!markerCtx) return null;
+    markerCtx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return markerCtx.measureText(text);
+  }
+
+  /** A list item's bullet or number (its ::marker), placed before its first line. */
+  function emitMarker(el: Element, style: CSSStyleDeclaration, box: Rect, alpha: number): void {
+    const mStyle = win.getComputedStyle(el, "::marker");
+    const isItem = (c: unknown) => win.getComputedStyle(c as Element).display === "list-item";
+    let type = style.listStyleType;
+    if (el.tagName === "SUMMARY") type = (el.parentElement as HTMLDetailsElement | null)?.open ? "disclosure-open" : "disclosure-closed";
+    if (style.listStyleImage && style.listStyleImage !== "none") return; // an image marker: not drawn
+    const marker = markerFor(type, ordinalOf(el as never, isItem), mStyle.content || "normal");
+    if (!marker) return;
+    const line = firstLine(el);
+    const rtl = style.direction === "rtl";
+    const size = px(mStyle.fontSize) || px(style.fontSize);
+    const baseline = line ? line.baseline : contentBox(style, box).y + ascentOf(mStyle);
+    const edge = line ? (rtl ? line.right : line.left) : rtl ? contentBox(style, box).x + contentBox(style, box).w : contentBox(style, box).x;
+    const color = parseCssColor(mStyle.color || style.color);
+    if (marker.kind === "shape") {
+      // Sized and placed the way Blink paints symbol markers (measured against Chrome):
+      // a square of (2/3 ascent + 1) / 2 px, its top half an ascent below the line's top,
+      // 7 + ascent/3 px before the text.
+      const ascent = Math.round(measureIn(mStyle, "Hxg")?.fontBoundingBoxAscent ?? size * 0.9);
+      const top = (line ? line.baseline - ascentOf(win.getComputedStyle(el)) : baseline - ascent);
+      const lineTop = line ? line.top : top;
+      const bw = Math.floor((ascent * 2) / 3 + 1) / 2 | 0;
+      let b: Rect;
+      if (marker.shape === "disc" || marker.shape === "circle" || marker.shape === "square") {
+        const gap = 7 + Math.floor(ascent / 3);
+        const x = rtl ? edge + gap : edge - gap - bw;
+        b = { x, y: lineTop + Math.round(ascent / 2), w: bw, h: bw };
+      } else {
+        // Disclosure triangles (<summary>): about 0.5em, centred on the x-height, one space before the text.
+        const d = size * 0.5;
+        const x = rtl ? edge + size * 0.3 : edge - size * 0.3 - d;
+        b = { x, y: lineTop + ascent - size * 0.55, w: d, h: d };
+      }
+      const c = { ...color };
+      const segs =
+        marker.shape === "disc" || marker.shape === "circle"
+          ? ellipse(b)
+          : marker.shape === "square"
+            ? polygon([[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]])
+            : marker.shape === "disclosure-open"
+              ? polygon([[b.x, b.y + b.h * 0.2], [b.x + b.w, b.y + b.h * 0.2], [b.x + b.w / 2, b.y + b.h * 0.9]])
+              : polygon([[b.x + b.w * 0.15, b.y], [b.x + b.w * 0.95, b.y + b.h / 2], [b.x + b.w * 0.15, b.y + b.h]]);
+      const sh = marker.shape === "circle" ? shape(segs, null, c, Math.max(0.6, size * 0.06)) : shape(segs, c);
+      prims.push(vectorOf([sh], b, alpha));
+      return;
+    }
+    const text = marker.text.replace(/\s+$/, "");
+    const full = measureIn(mStyle, marker.text)?.width ?? 0;
+    const w = measureIn(mStyle, text)?.width ?? full;
+    const info = { ...textStyle(el), ...markerTextStyle(mStyle) };
+    const ascent = ascentOf(mStyle);
+    const x = rtl ? edge + (full - w) : edge - full;
+    const markerBox = { x, y: baseline - ascent, w, h: size * 1.2 };
+    const raster = rasterFor(text, mStyle, markerBox, ascent);
+    prims.push({ type: "text", text, ...markerBox, baseline, style: info, alpha, ...(raster ? { raster } : {}) });
+  }
+  function markerTextStyle(s: CSSStyleDeclaration): Partial<TextInfo> {
+    const ls = parseFloat(s.letterSpacing);
+    return {
+      fontSizePt: parseFloat(s.fontSize) * PX_TO_PT,
+      bold: Number(s.fontWeight) >= 600 || s.fontWeight === "bold",
+      italic: s.fontStyle === "italic",
+      fontFamily: s.fontFamily,
+      fontWeight: s.fontWeight,
+      color: parseCssColor(s.color),
+      ascent: ascentOf(s),
+      letterSpacingPt: Number.isFinite(ls) ? ls * PX_TO_PT : 0,
+      transform: "none",
+      underline: false,
+    };
+  }
+
+  /** A <canvas>: its pixels, as an image in its content box. */
+  async function emitCanvas(el: HTMLCanvasElement, style: CSSStyleDeclaration, box: Rect, alpha: number): Promise<void> {
+    if (!el.width || !el.height) return;
+    try {
+      const bytes = await canvasToPng(el);
+      const b = contentBox(style, box);
+      prims.push({ type: "image", ...b, radii: null, alpha, bytes, fit: style.objectFit || "fill", naturalW: el.width, naturalH: el.height });
+      placed(b.y, b.y + b.h);
+    } catch (err) {
+      noteOnce("canvas", `a <canvas> could not be read (${err instanceof Error ? err.message : String(err)}); a canvas that drew cross-origin images cannot be exported`);
+    }
+  }
+
+  const TEXT_INPUTS = /^(text|search|email|url|tel|number|password|date|time|datetime-local|month|week|)$/;
+
+  /** What a form control shows: its value (or placeholder), a checkbox's tick, a select's choice. */
+  function emitFormControl(el: Element, style: CSSStyleDeclaration, box: Rect, alpha: number): void {
+    const tag = el.tagName;
+    const native = style.appearance !== "none" && (style as unknown as { webkitAppearance?: string }).webkitAppearance !== "none";
+    const accent = style.accentColor && style.accentColor !== "auto" ? parseCssColor(style.accentColor) : { r: 0, g: 0.459, b: 1, a: 1 };
+    if (tag === "INPUT") {
+      const input = el as HTMLInputElement;
+      const type = input.type;
+      if ((type === "checkbox" || type === "radio") && native) {
+        const d = Math.min(box.w, box.h);
+        const b = { x: box.x + (box.w - d) / 2, y: box.y + (box.h - d) / 2, w: d, h: d };
+        const grey = { r: 0.46, g: 0.46, b: 0.46, a: 1 };
+        const white = { r: 1, g: 1, b: 1, a: 1 };
+        const shapes: VectorShape[] = [];
+        if (type === "radio") {
+          shapes.push(shape(ellipse({ x: b.x + 0.5, y: b.y + 0.5, w: d - 1, h: d - 1 }), white, input.checked ? accent : grey, 1));
+          if (input.checked) shapes.push(shape(ellipse({ x: b.x + d * 0.27, y: b.y + d * 0.27, w: d * 0.46, h: d * 0.46 }), accent));
+        } else {
+          const r = d * 0.18;
+          const rounded: PathSegment[] = [
+            { op: "M", x: b.x + r, y: b.y + 0.5 }, { op: "L", x: b.x + d - r, y: b.y + 0.5 },
+            { op: "C", x1: b.x + d - 0.5, y1: b.y + 0.5, x2: b.x + d - 0.5, y2: b.y + 0.5, x: b.x + d - 0.5, y: b.y + r },
+            { op: "L", x: b.x + d - 0.5, y: b.y + d - r },
+            { op: "C", x1: b.x + d - 0.5, y1: b.y + d - 0.5, x2: b.x + d - 0.5, y2: b.y + d - 0.5, x: b.x + d - r, y: b.y + d - 0.5 },
+            { op: "L", x: b.x + r, y: b.y + d - 0.5 },
+            { op: "C", x1: b.x + 0.5, y1: b.y + d - 0.5, x2: b.x + 0.5, y2: b.y + d - 0.5, x: b.x + 0.5, y: b.y + d - r },
+            { op: "L", x: b.x + 0.5, y: b.y + r },
+            { op: "C", x1: b.x + 0.5, y1: b.y + 0.5, x2: b.x + 0.5, y2: b.y + 0.5, x: b.x + r, y: b.y + 0.5 },
+            { op: "Z" } as PathSegment,
+          ];
+          if (input.checked || input.indeterminate) {
+            shapes.push(shape(rounded, accent));
+            shapes.push(
+              input.indeterminate
+                ? shape([{ op: "M", x: b.x + d * 0.25, y: b.y + d / 2 }, { op: "L", x: b.x + d * 0.75, y: b.y + d / 2 }], null, white, d * 0.14)
+                : shape(
+                    [{ op: "M", x: b.x + d * 0.22, y: b.y + d * 0.52 }, { op: "L", x: b.x + d * 0.42, y: b.y + d * 0.72 }, { op: "L", x: b.x + d * 0.78, y: b.y + d * 0.3 }],
+                    null, white, d * 0.14,
+                  ),
+            );
+          } else shapes.push(shape(rounded, white, grey, 1));
+        }
+        prims.push(vectorOf(shapes, b, alpha));
+        return;
+      }
+      if (type === "submit" || type === "button" || type === "reset") {
+        mirrorText(el, style, box, input.value || (type === "submit" ? "Submit" : type === "reset" ? "Reset" : ""), alpha, { center: true });
+        return;
+      }
+      if (!TEXT_INPUTS.test(type)) return;
+      let value = input.value;
+      if (type === "password") value = "•".repeat(value.length);
+      else if (value && type === "date" && input.valueAsDate) {
+        value = new Intl.DateTimeFormat(doc.documentElement.lang || undefined, { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }).format(input.valueAsDate);
+      }
+      if (value) mirrorText(el, style, box, value, alpha, {});
+      else if (input.placeholder) mirrorText(el, style, box, input.placeholder, alpha, { placeholder: true });
+      return;
+    }
+    if (tag === "TEXTAREA") {
+      const area = el as HTMLTextAreaElement;
+      if (area.value) mirrorText(el, style, box, area.value, alpha, { multiline: true });
+      else if (area.placeholder) mirrorText(el, style, box, area.placeholder, alpha, { multiline: true, placeholder: true });
+      return;
+    }
+    if (tag === "SELECT") {
+      const select = el as HTMLSelectElement;
+      const label = select.selectedOptions[0]?.label ?? "";
+      const cb = contentBox(style, box);
+      let textBox = box;
+      if (native && !select.multiple && (select.size || 1) <= 1) {
+        // The dropdown arrow, at the right of the content box.
+        const a = Math.min(cb.h * 0.5, 10);
+        const ax = cb.x + cb.w - a;
+        const ay = cb.y + (cb.h - a * 0.5) / 2;
+        prims.push(vectorOf([shape([{ op: "M", x: ax, y: ay }, { op: "L", x: ax + a / 2, y: ay + a / 2 }, { op: "L", x: ax + a, y: ay }], null, parseCssColor(style.color), 1.3)], { x: ax, y: ay, w: a, h: a / 2 }, alpha));
+        textBox = { ...box, w: box.w - a - 4 };
+      }
+      if (label) mirrorText(el, style, textBox, label, alpha, {});
+    }
+  }
+
+  /**
+   * Draws a control's text by laying it out in a temporary element with the control's font,
+   * padding and size, at the control's position, and measuring that like any other text.
+   */
+  function mirrorText(
+    el: Element,
+    style: CSSStyleDeclaration,
+    box: Rect,
+    text: string,
+    alpha: number,
+    opts: { multiline?: boolean; placeholder?: boolean; center?: boolean },
+  ): void {
+    const r = el.getBoundingClientRect();
+    const cb = contentBox(style, box);
+    const mirror = doc.createElement("div");
+    const ms = mirror.style;
+    for (const prop of ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "letter-spacing", "word-spacing", "text-transform", "text-align", "direction", "tab-size"])
+      ms.setProperty(prop, style.getPropertyValue(prop));
+    ms.position = "fixed";
+    ms.left = `${r.left + (cb.x - box.x)}px`;
+    ms.top = `${r.top + (cb.y - box.y)}px`;
+    ms.width = `${cb.w}px`;
+    ms.height = `${cb.h}px`;
+    ms.margin = "0";
+    ms.padding = "0";
+    ms.border = "0";
+    ms.overflow = "hidden";
+    ms.boxSizing = "content-box";
+    ms.pointerEvents = "none";
+    ms.visibility = "visible";
+    ms.color = opts.placeholder ? win.getComputedStyle(el, "::placeholder").color || "rgb(117,117,117)" : style.color;
+    if (opts.multiline) {
+      ms.whiteSpace = "pre-wrap";
+      ms.overflowWrap = "break-word";
+      ms.lineHeight = style.lineHeight;
+    } else {
+      ms.whiteSpace = "pre";
+      ms.lineHeight = `${cb.h}px`;
+      if (opts.center) ms.textAlign = "center";
+    }
+    mirror.textContent = text;
+    doc.body.appendChild(mirror);
+    try {
+      prims.push({ type: "clip-start", ...cb, radii: null });
+      emitText(mirror.firstChild as Text, mirror, alpha);
+      prims.push({ type: "clip-end" });
+    } finally {
+      mirror.remove();
+    }
+  }
+
   async function visit(el: Element, parentAlpha: number): Promise<void> {
     const style = win.getComputedStyle(el);
     if (style.display === "none" || (options.skip && el.matches(options.skip)))
@@ -1084,6 +1534,21 @@ export async function analyzeLayout(
       emitLink(el.closest("a[href]"), el, alpha);
       return;
     }
+
+    if (tag === "canvas") {
+      if (painted) await emitCanvas(el as HTMLCanvasElement, style, box, alpha);
+      return;
+    }
+
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      if (painted) {
+        emitFormControl(el, style, box, alpha);
+        placed(box.y, box.y + box.h);
+      }
+      return;
+    }
+
+    if (painted && style.display === "list-item") emitMarker(el, style, box, alpha);
 
     if (tag === "a" && painted) emitLink(el, el, alpha);
 
@@ -1153,12 +1618,41 @@ export async function analyzeLayout(
       painted &&
       el.childNodes.length > 0 &&
       (style.overflowX !== "visible" || style.overflowY !== "visible");
-    if (clips) prims.push({ type: "clip-start", ...box, radii });
+    if (clips) {
+      prims.push({ type: "clip-start", ...box, radii });
+      // Text is clipped at the padding box; ellipsis applies to a block that clips horizontally.
+      const inner = {
+        x: box.x + px(style.borderLeftWidth),
+        y: box.y + px(style.borderTopWidth),
+        w: box.w - px(style.borderLeftWidth) - px(style.borderRightWidth),
+        h: box.h - px(style.borderTopWidth) - px(style.borderBottomWidth),
+      };
+      const outer = clipStack[clipStack.length - 1];
+      const x0 = Math.max(inner.x, outer?.x ?? -Infinity);
+      const y0 = Math.max(inner.y, outer?.y ?? -Infinity);
+      const x1 = Math.min(inner.x + inner.w, outer ? outer.x + outer.w : Infinity);
+      const y1 = Math.min(inner.y + inner.h, outer ? outer.y + outer.h : Infinity);
+      clipStack.push({
+        x: x0,
+        y: y0,
+        w: Math.max(0, x1 - x0),
+        h: Math.max(0, y1 - y0),
+        ellipsis: style.textOverflow === "ellipsis" && style.overflowX !== "visible",
+      });
+    }
 
-    for (const child of Array.from(el.childNodes)) {
-      if (child.nodeType === 1) await visit(child as Element, alpha);
-      else if (child.nodeType === 3 && (child.textContent ?? "").trim())
-        emitText(child as Text, el, alpha);
+    // A closed <details> shows only its <summary>.
+    const closedDetails = tag === "details" && !(el as HTMLDetailsElement).open;
+    const summary = closedDetails ? el.querySelector(":scope > summary") : null;
+    try {
+      for (const child of Array.from(el.childNodes)) {
+        if (closedDetails && child !== summary) continue;
+        if (child.nodeType === 1) await visit(child as Element, alpha);
+        else if (child.nodeType === 3 && (child.textContent ?? "").trim())
+          emitText(child as Text, el, alpha);
+      }
+    } finally {
+      if (clips) clipStack.pop();
     }
 
     if (clips) prims.push({ type: "clip-end" });

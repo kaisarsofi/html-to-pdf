@@ -78,6 +78,14 @@ export type TextInfo = RunStyle & {
   letterSpacingPt: number;
   transform: string;
   underline: boolean;
+  /** text-decoration: line-through / overline (from the element or an ancestor) */
+  strike?: boolean;
+  overline?: boolean;
+  /** the decoration's colour and thickness (CSS px), when not the text's own colour / automatic */
+  decoColor?: Rgba;
+  decoThickness?: number;
+  /** -webkit-text-stroke: width in CSS px and colour; with a transparent fill, only the outline */
+  stroke?: { w: number; color: Rgba };
   visible: boolean;
 };
 
@@ -87,6 +95,13 @@ export type TextPrim = Rect & {
   baseline: number;
   style: TextInfo;
   alpha: number;
+  /**
+   * The word drawn by the browser (PNG), for when no font the PDF has can draw all of it
+   * (emoji, or a script whose font is the computer's own). In a serialised layout: `rasterRef`,
+   * a key of `images`.
+   */
+  raster?: Uint8Array;
+  rasterRef?: string;
 };
 
 /** [a, b, c, d, e, f]: x' = a*x + c*y + e, y' = b*x + d*y + f (the SVG / PDF convention). */

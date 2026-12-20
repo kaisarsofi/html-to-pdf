@@ -35,7 +35,9 @@ export type { FontSource } from "./font-discovery.js";
 export {
   discoverWebFonts,
   discoverUnembeddableFonts,
+  unicodeRangeCovers,
 } from "./font-discovery.js";
+import { unicodeRangeCovers } from "./font-discovery.js";
 
 
 /** The fields of a styled text run the registry reads. */
@@ -150,28 +152,6 @@ const weightNumber = (w: unknown): number => {
 };
 
 const isBoldWeight = (w: unknown): boolean => weightNumber(w) >= 600;
-
-/** Whether a CSS `unicode-range` descriptor includes a code point. No range means every code point. */
-export function unicodeRangeCovers(
-  range: string | undefined,
-  codePoint: number,
-): boolean {
-  if (!range) return true;
-  for (const part of range.split(",")) {
-    const m = part.trim().match(/^U\+([0-9A-F?]+)(?:-([0-9A-F]+))?$/i);
-    if (!m) continue;
-    if (m[1]!.includes("?")) {
-      const lo = parseInt(m[1]!.replace(/\?/g, "0"), 16);
-      const hi = parseInt(m[1]!.replace(/\?/g, "F"), 16);
-      if (codePoint >= lo && codePoint <= hi) return true;
-    } else {
-      const lo = parseInt(m[1]!, 16);
-      const hi = m[2] ? parseInt(m[2], 16) : lo;
-      if (codePoint >= lo && codePoint <= hi) return true;
-    }
-  }
-  return false;
-}
 
 /**
  * Splits text into runs of characters a font can / cannot draw. Pure, so it is
@@ -521,7 +501,18 @@ export function createFontRegistry(
     await prepareText(items);
   };
 
-  return { prepare, prepareText, resolve, fallbackFor, canDraw, warnings };
+  /** Whether the fonts prepared for the run can draw every visible character of `text`. */
+  const covers = (run: RunStyle, text: string): boolean => {
+    const main = resolve(run);
+    for (const ch of text) {
+      if (/[\s\u200B-\u200F\u2060\uFE00-\uFE0F\uFEFF]/u.test(ch)) continue;
+      const cp = ch.codePointAt(0)!;
+      if (!canDraw(main, cp) && !fallbackFor(run, cp)) return false;
+    }
+    return true;
+  };
+
+  return { prepare, prepareText, resolve, fallbackFor, canDraw, covers, warnings };
 }
 
 /** The slice of a flow-mode box's content that `prepare` reads. */

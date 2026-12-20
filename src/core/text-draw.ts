@@ -8,13 +8,24 @@
  * and only if none can does it become '?' with a warning.
  */
 
-import { rgb, setCharacterSpacing, type PDFFont, type PDFPage } from "pdf-lib";
+import {
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  setCharacterSpacing,
+  setLineWidth,
+  setStrokingRgbColor,
+  setTextRenderingMode,
+  TextRenderingMode,
+  type PDFFont,
+  type PDFPage,
+} from "pdf-lib";
 import type { FontRegistry, RunStyle } from "./font-registry.js";
 
 export type DrawRun = RunStyle & {
   text: string;
   fontSizePt: number;
-  color: { r: number; g: number; b: number };
+  color: { r: number; g: number; b: number; a?: number };
 };
 
 export type DrawExtras = {
@@ -22,6 +33,8 @@ export type DrawExtras = {
   letterSpacingPt?: number;
   /** The width the browser gave this text; letter spacing is adjusted so the text fills it. */
   targetWidthPt?: number;
+  /** An outline around the glyphs (-webkit-text-stroke), in points. */
+  stroke?: { widthPt: number; color: { r: number; g: number; b: number } };
 };
 
 /**
@@ -88,6 +101,17 @@ export function drawRunText(
   }
 
   if (spacing) page.pushOperators(setCharacterSpacing(spacing));
+  // -webkit-text-stroke: fill and outline (render mode 2), or only the outline over a transparent fill (1).
+  const stroke = extras.stroke;
+  if (stroke) {
+    const c = stroke.color;
+    page.pushOperators(
+      pushGraphicsState(),
+      setTextRenderingMode(run.color.a === 0 ? TextRenderingMode.Outline : TextRenderingMode.FillAndOutline),
+      setStrokingRgbColor(c.r, c.g, c.b),
+      setLineWidth(stroke.widthPt),
+    );
+  }
   for (const { font, text } of parts) {
     page.drawText(text, {
       x,
@@ -102,5 +126,6 @@ export function drawRunText(
     x +=
       font.widthOfTextAtSize(text, run.fontSizePt) + spacing * [...text].length;
   }
+  if (stroke) page.pushOperators(popGraphicsState());
   if (spacing) page.pushOperators(setCharacterSpacing(0));
 }

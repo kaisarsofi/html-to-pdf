@@ -178,6 +178,12 @@ export type PdfConfig = {
   /** Use the bundled Unicode font for characters nothing else can draw (covers the rupee sign). Default true. */
   bundledFallbackFont?: boolean;
   /**
+   * A word no font in the PDF can draw (emoji; Arabic, Hebrew, Chinese, Japanese, Korean or Thai
+   * set in the computer's own fonts) is drawn by the browser as a high-resolution picture, with its
+   * text attached so it can still be copied and searched. False draws "?" instead. Default true.
+   */
+  rasterFallback?: boolean;
+  /**
    * Use the bundled Inter (all weights, with ₹) when the page's text is set in Inter but the page
    * declares no `@font-face` for it that can be read (Inter installed on the computer, or loaded by
    * a cross-origin stylesheet). Default true.
@@ -244,6 +250,7 @@ export type ResolvedConfig = {
   fonts: FontSource[] | "auto";
   fallbackFonts: FontSource[];
   bundledFallbackFont: boolean;
+  rasterFallback: boolean;
   bundledInter: boolean;
   fontkit: unknown;
   images: {
@@ -360,6 +367,7 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
     fonts: config.fonts ?? "auto",
     fallbackFonts: config.fallbackFonts ?? [],
     bundledFallbackFont: config.bundledFallbackFont ?? true,
+    rasterFallback: config.rasterFallback ?? true,
     bundledInter: config.bundledInter ?? true,
     fontkit: config.fontkit,
     images: {

@@ -69,6 +69,7 @@ import {
 } from "./layout-math.js";
 import type { Layout, Prim, RepeatBand } from "./layout-types.js";
 import { drawRunText } from "./text-draw.js";
+import { createHiddenText } from "./hidden-text.js";
 
 const PX_TO_PT = 72 / 96;
 const KAPPA = 0.5522847498;
@@ -228,6 +229,7 @@ export async function writeLayoutPdf(
   ]);
 
   const warnings = fonts.warnings;
+  const hiddenText = createHiddenText(pdfDoc);
   const imageCfg: ImageResolution | null =
     options.imageResolution === false
       ? null
@@ -886,24 +888,33 @@ export async function writeLayoutPdf(
         const size = p.style.fontSizePt * fs;
         const run = { ...p.style, text: p.text, fontSizePt: size };
         const alpha = p.alpha * p.style.color.a;
-        drawRunText(page, fonts, run, X(p.x), Y(p.baseline), {
+        // No font has every character, but the browser drew the word: use its picture, with the
+        // text invisibly over it so copying, searching and screen readers still find the words.
+        const picture = p.raster && !fonts.covers(p.style, p.text) ? await embedBytes(p.raster) : null;
+        if (picture) {
+          page.drawImage(picture, {
+            x: X(p.x),
+            y: Y(p.y + p.h),
+            width: p.w * k,
+            height: p.h * k,
+            ...(alpha < 0.999 ? { opacity: alpha } : {}),
+          });
+          hiddenText.draw(page, p.text, X(p.x), Y(p.baseline), p.w * k, size);
+        } else drawRunText(page, fonts, run, X(p.x), Y(p.baseline), {
           opacity: alpha,
           letterSpacingPt: p.style.letterSpacingPt * fs,
           targetWidthPt: p.w * k,
+          ...(p.style.stroke ? { stroke: { widthPt: p.style.stroke.w * k, color: p.style.stroke.color } } : {}),
         });
-        if (p.style.underline) {
-          fillOps(
-            pathOps(
-              X(p.x),
-              Y(p.baseline) - size * 0.14,
-              p.w * k,
-              Math.max(0.4, size * 0.06),
-              null,
-            ),
-            p.style.color,
-            alpha,
-          );
-        }
+        // Decorations: a band per line, in the decoration colour (the text colour by default).
+        const thick = p.style.decoThickness ? p.style.decoThickness * k : Math.max(0.4, size * 0.06);
+        const decoColor = p.style.decoColor ?? p.style.color;
+        const decoAlpha = p.alpha * decoColor.a;
+        const band = (offsetFromBaseline: number) =>
+          fillOps(pathOps(X(p.x), Y(p.baseline) + offsetFromBaseline - thick / 2, p.w * k, thick, null), decoColor, decoAlpha);
+        if (p.style.underline) band(-size * 0.11);
+        if (p.style.strike) band(size * 0.3);
+        if (p.style.overline) band(p.style.ascent * k * 0.95);
       }
     }
 
@@ -1023,6 +1034,7 @@ export async function writeLayoutPdf(
     if (entries.length) addOutline(pdfDoc, entries);
   }
 
+  hiddenText.finish();
   applyMetadata(pdfDoc, options.metadata);
 
   images.finish();

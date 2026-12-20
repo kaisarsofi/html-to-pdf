@@ -41,7 +41,7 @@ export type LayoutConfig = Pick<
  * A word of text in a serialised layout. Its style is `styles[s]`, its baseline is `y + ascent` of
  * that style, and its opacity is 1 unless `alpha` says otherwise.
  */
-export type WireTextPrim = Omit<TextPrim, "style" | "baseline" | "alpha"> & {
+export type WireTextPrim = Omit<TextPrim, "style" | "baseline" | "alpha" | "raster"> & {
   s: number;
   alpha?: number;
 };
@@ -209,6 +209,15 @@ export function encodePrims(prims: Prim[]): {
   };
   const imageKeys = new Map<Uint8Array, string>();
   const images: Record<string, string> = {};
+  const keyOf = (bytes: Uint8Array): string => {
+    let key = imageKeys.get(bytes);
+    if (!key) {
+      key = `i${imageKeys.size}`;
+      imageKeys.set(bytes, key);
+      images[key] = bytesToBase64(bytes);
+    }
+    return key;
+  };
   const styleIndex = new Map<string, number>();
   const styles: TextInfo[] = [];
   const out = prims.map((p): WirePrim => {
@@ -221,22 +230,17 @@ export function encodePrims(prims: Prim[]): {
         styles.push(style);
         styleIndex.set(key, s);
       }
-      const { style: _style, baseline: _baseline, alpha, ...rest } = p;
+      const { style: _style, baseline: _baseline, alpha, raster, ...rest } = p;
       return {
         ...(round(rest) as Omit<WireTextPrim, "s" | "alpha">),
         s,
         ...(alpha < 0.999 ? { alpha: Math.round(alpha * 1000) / 1000 } : {}),
+        ...(raster ? { rasterRef: keyOf(raster) } : {}),
       };
     }
     if (p.type === "image" && p.bytes) {
-      let key = imageKeys.get(p.bytes);
-      if (!key) {
-        key = `i${imageKeys.size}`;
-        imageKeys.set(p.bytes, key);
-        images[key] = bytesToBase64(p.bytes);
-      }
-      const { bytes: _bytes, src: _src, ...rest } = p;
-      return intern({ ...(round(rest) as typeof rest), ref: key });
+      const { bytes, src: _src, ...rest } = p;
+      return intern({ ...(round(rest) as typeof rest), ref: keyOf(bytes) });
     }
     return intern(round(p) as WirePrim);
   });
@@ -265,6 +269,16 @@ export function deserializeFonts(list: SerializedFont[]): FontSource[] {
 /** The layout the writer draws: image refs replaced by their decoded bytes (shared per image). */
 export function toLayout(wire: PdfLayout): Layout {
   const decoded = new Map<string, Uint8Array>();
+  const bytesOf = (ref: string): Uint8Array | undefined => {
+    let bytes = decoded.get(ref);
+    if (!bytes) {
+      const data = wire.images[ref];
+      if (data === undefined) return undefined;
+      bytes = base64ToBytes(data);
+      decoded.set(ref, bytes);
+    }
+    return bytes;
+  };
   const prims = wire.prims.map((wp): Prim => {
     let p = wp;
     if (SHARED_KEYS.some((k) => typeof (p as Record<string, unknown>)[k] === "number")) {
@@ -275,18 +289,14 @@ export function toLayout(wire: PdfLayout): Layout {
       p = copy as unknown as WirePrim;
     }
     if (p.type === "text") {
-      const { s, alpha, ...rest } = p;
+      const { s, alpha, rasterRef, ...rest } = p;
       const style = wire.styles[s]!;
-      return { ...rest, style, baseline: p.y + style.ascent, alpha: alpha ?? 1 };
+      const raster = rasterRef !== undefined ? bytesOf(rasterRef) : undefined;
+      return { ...rest, style, baseline: p.y + style.ascent, alpha: alpha ?? 1, ...(raster ? { raster } : {}) };
     }
     if (p.type !== "image" || !p.ref) return p;
-    let bytes = decoded.get(p.ref);
-    if (!bytes) {
-      const data = wire.images[p.ref];
-      if (data === undefined) return p;
-      bytes = base64ToBytes(data);
-      decoded.set(p.ref, bytes);
-    }
+    const bytes = bytesOf(p.ref);
+    if (!bytes) return p;
     const { ref: _ref, src: _src, ...rest } = p;
     return { ...rest, bytes };
   });
@@ -480,6 +490,9 @@ export function validateLayout(
       if (!Number.isInteger(prim.s) || (prim.s as number) < 0 || (prim.s as number) >= styles.length)
         fail(`prim ${i}: text "s" must index "styles"`);
       if (prim.alpha !== undefined && !num(prim.alpha)) fail(`prim ${i}: "alpha" must be a number`);
+      if (prim.rasterRef !== undefined && (typeof prim.rasterRef !== "string" || !(prim.rasterRef in images)))
+        fail(`prim ${i}: text "rasterRef" is missing from "images"`);
+      if ("raster" in prim) fail(`prim ${i}: a serialised text refers to its picture with "rasterRef"`);
     } else if (prim.type === "image") {
       if ("bytes" in prim || "src" in prim)
         fail(`prim ${i}: a serialised image refers to its bytes with "ref"`);

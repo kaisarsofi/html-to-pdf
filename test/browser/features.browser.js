@@ -343,3 +343,87 @@ test('a variable WOFF2 font (Fontsource, Google Fonts, next/font) is embedded at
   widths.forEach((w, i) => assert.ok(Math.abs(w / scale - css3[i]) < css3[i] * 0.01, `weight ${i}: ${w / scale} vs ${css3[i]}`));
   assert.ok(css3[2] > css3[0] * 1.05, 'the weights really differ');
 });
+
+/** generatePdf in the default desktop render (not render: false), returning the PDF read back. */
+async function renderedPdf(html, setup) {
+  const page = await openPage(browser, '/feature.html', { html });
+  if (setup) await page.evaluate(setup);
+  const result = await runInPage(page, (lib) => lib.generatePdf('#doc', { logWarnings: false }));
+  await page.context().close();
+  return { bytes: result.bytes, pdf: await inspectPdf(result.bytes) };
+}
+
+test('form fields print what the user typed, ticked and chose', async () => {
+  const html = doc(`<input id="a" value="original"> <input placeholder="Your email">
+    <textarea id="t">first</textarea> <select id="s"><option>One</option><option>Two</option></select>
+    <input type="checkbox" id="c"> <input type="password" value="secret">`);
+  const { pdf } = await renderedPdf(html, () => {
+    document.querySelector('#a').value = 'Typed by user';
+    document.querySelector('#t').value = 'Line one\nLine two';
+    document.querySelector('#s').selectedIndex = 1;
+    document.querySelector('#c').checked = true;
+  });
+  const text = allText(pdf);
+  for (const want of ['Typed by user', 'Your email', 'Line one', 'Line two', 'Two', '••••••'])
+    assert.ok(text.includes(want), `"${want}" in: ${text}`);
+  assert.ok(!text.includes('original') && !/\bOne\b/.test(text), 'the live value, not the default');
+});
+
+test('list markers: bullets are drawn, numbers follow start, value and reversed', async () => {
+  const html = doc(`<ol start="4"><li>four</li><li>five</li></ol>
+    <ol reversed><li>three</li><li>two</li><li>one</li></ol>
+    <ol type="i"><li>roman</li><li value="9">nine</li></ol>
+    <ul style="list-style:'→ '"><li>custom</li></ul>`);
+  const { pdf } = await renderedPdf(html);
+  const text = allText(pdf);
+  for (const want of ['4. four', '5. five', '3. three', '2. two', '1. one', 'i. roman', 'ix. nine', '→ custom'])
+    assert.ok(text.replace(/\s+/g, ' ').includes(want), `"${want}" in: ${text}`);
+});
+
+test('::before and ::after content is printed, counters included', async () => {
+  const css = `.req::after { content: " *"; color: red; } .tag::before { content: "NEW "; }
+    ol.steps { counter-reset: s; list-style: none; } ol.steps li::before { counter-increment: s; content: "Step " counter(s) ": "; }
+    a.ext::after { content: " (" attr(data-host) ")"; }`;
+  const html = doc(`<p><span class="req">Name</span> <span class="tag">Arrival</span></p>
+    <ol class="steps"><li>Open</li><li>Close</li></ol><p><a class="ext" data-host="example.com" href="https://example.com">Docs</a></p>`, { css });
+  const { pdf } = await renderedPdf(html);
+  const text = allText(pdf).replace(/\s+/g, ' ');
+  for (const want of ['Name *', 'NEW Arrival', 'Step 1: Open', 'Step 2: Close', 'Docs (example.com)'])
+    assert.ok(text.includes(want), `"${want}" in: ${text}`);
+});
+
+test('a <canvas> (a chart) is drawn as an image', async () => {
+  const html = doc('<canvas id="c" width="300" height="120"></canvas>');
+  const { bytes } = await renderedPdf(html, () => {
+    const ctx = document.querySelector('#c').getContext('2d');
+    ctx.fillStyle = '#f80';
+    ctx.fillRect(0, 0, 300, 120);
+  });
+  const { PDFDocument, PDFName, PDFRawStream } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(bytes);
+  const images = loaded.context.enumerateIndirectObjects().filter(([, o]) => o instanceof PDFRawStream && o.dict.get(PDFName.of('Subtype')) === PDFName.of('Image'));
+  assert.ok(images.length >= 1, 'an image XObject');
+});
+
+test('hidden text stays out of the PDF: closed <details>, overflow clipped, ellipsis', async () => {
+  const css = `.box { height: 40px; overflow: hidden; } .ell { width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }`;
+  const html = doc(`<details><summary>Shown summary</summary>Hidden details text</details>
+    <div class="box">Visible line<br>&nbsp;<br>&nbsp;<br>Clipped away line</div>
+    <div class="ell">A sentence much too long for its box</div>`, { css });
+  const { pdf } = await renderedPdf(html);
+  const text = allText(pdf);
+  assert.ok(text.includes('Shown summary') && text.includes('Visible line'));
+  assert.ok(!text.includes('Hidden details') && !text.includes('Clipped away'), text);
+  assert.ok(text.includes('…'), `an ellipsis: ${text}`);
+  assert.ok(!text.includes('its box'), text);
+});
+
+test('a link underline reaches the bold text inside it; line-through is drawn', async () => {
+  const html = doc('<p><a href="https://example.com"><strong>Bold link</strong></a> <s>Old price</s></p>');
+  const page = await openPage(browser, '/feature.html', { html });
+  const layout = await runInPage(page, (lib) => lib.extractLayout('#doc', { logWarnings: false }));
+  await page.context().close();
+  const styleOf = (word) => layout.styles[layout.prims.find((p) => p.type === 'text' && p.text === word).s];
+  assert.equal(styleOf('Bold').underline, true);
+  assert.equal(styleOf('Old').strike, true);
+});

@@ -102,3 +102,26 @@ export function discoverUnembeddableFonts(doc: Document = document): string[] {
   return [...families];
 }
 
+
+/** Whether a CSS `unicode-range` descriptor includes a code point. No range means every code point. */
+export function unicodeRangeCovers(
+  range: string | undefined,
+  codePoint: number,
+): boolean {
+  if (!range) return true;
+  for (const part of range.split(",")) {
+    const m = part.trim().match(/^U\+([0-9A-F?]+)(?:-([0-9A-F]+))?$/i);
+    if (!m) continue;
+    if (m[1]!.includes("?")) {
+      const lo = parseInt(m[1]!.replace(/\?/g, "0"), 16);
+      const hi = parseInt(m[1]!.replace(/\?/g, "F"), 16);
+      if (codePoint >= lo && codePoint <= hi) return true;
+    } else {
+      const lo = parseInt(m[1]!, 16);
+      const hi = m[2] ? parseInt(m[2], 16) : lo;
+      if (codePoint >= lo && codePoint <= hi) return true;
+    }
+  }
+  return false;
+}
+

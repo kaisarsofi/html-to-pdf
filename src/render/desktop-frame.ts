@@ -11,6 +11,7 @@
  * its layout matches the desktop screen rather than filling the frame.
  */
 
+import { materializePseudoElements } from "./pseudo.js";
 import type { ResolvedRender } from "../config.js";
 
 export type DesktopRender = {
@@ -151,6 +152,7 @@ export async function createDesktopRender(
     }
 
     const root = doc.importNode(source, true) as HTMLElement;
+    copyLiveState(source, root);
     if (config.hide)
       root.querySelectorAll(config.hide).forEach((node) => node.remove());
     root
@@ -169,6 +171,11 @@ export async function createDesktopRender(
     await Promise.all(
       Array.from(root.querySelectorAll("img")).map(whenImageReady),
     );
+    // ::before / ::after become real elements, so they can be measured and drawn.
+    materializePseudoElements(root);
+    await Promise.all(
+      Array.from(root.querySelectorAll<HTMLImageElement>("h2p-pseudo img")).map(whenImageReady),
+    );
 
     frame.style.height = `${Math.max(root.scrollHeight, MIN_FRAME_HEIGHT)}px`;
     return { root, contentWidth, dispose };
@@ -176,4 +183,49 @@ export async function createDesktopRender(
     dispose();
     throw err;
   }
+}
+
+/**
+ * `importNode` copies attributes, not state: what the user typed into a field, ticked, or chose,
+ * and what a script drew on a canvas, would all be lost. Both trees have the same shape here, so
+ * the controls pair up in document order.
+ */
+function copyLiveState(source: Element, copy: Element): void {
+  const selector = "input, textarea, select, canvas";
+  const from = Array.from(source.querySelectorAll(selector));
+  const to = Array.from(copy.querySelectorAll(selector));
+  if (source.matches(selector)) {
+    from.unshift(source);
+    to.unshift(copy);
+  }
+  from.forEach((src, i) => {
+    const dst = to[i];
+    if (!dst || dst.tagName !== src.tagName) return;
+    if (src instanceof HTMLInputElement || (src as Element).tagName === "INPUT") {
+      const a = src as HTMLInputElement;
+      const b = dst as HTMLInputElement;
+      if (a.type === "checkbox" || a.type === "radio") {
+        b.checked = a.checked;
+        b.indeterminate = a.indeterminate;
+      } else if (a.type !== "file") b.value = a.value;
+    } else if (src.tagName === "TEXTAREA") {
+      (dst as HTMLTextAreaElement).value = (src as HTMLTextAreaElement).value;
+    } else if (src.tagName === "SELECT") {
+      const a = src as HTMLSelectElement;
+      const b = dst as HTMLSelectElement;
+      Array.from(a.options).forEach((o, j) => {
+        if (b.options[j]) b.options[j]!.selected = o.selected;
+      });
+    } else if (src.tagName === "CANVAS") {
+      const a = src as HTMLCanvasElement;
+      const b = dst as HTMLCanvasElement;
+      try {
+        b.width = a.width;
+        b.height = a.height;
+        b.getContext("2d")?.drawImage(a, 0, 0);
+      } catch {
+        /* a canvas already in use by WebGL, or detached: left blank */
+      }
+    }
+  });
 }

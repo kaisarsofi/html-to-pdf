@@ -17,6 +17,7 @@ import {
 } from "./core/font-discovery.js";
 import { IMAGE_DEFAULTS, resolveImageSources } from "./core/image-embed.js";
 import { analyzeLayout } from "./core/layout-extractor.js";
+import { unicodeRangeCovers } from "./core/font-discovery.js";
 import { readPageRule, withPageRule } from "./core/page-rule.js";
 import { fitImage } from "./core/layout-math.js";
 import type { ImagePrim, Layout } from "./core/layout-types.js";
@@ -129,17 +130,24 @@ const primaryFamilyName = (list: string) =>
 
 /** The element's measured layout, and the fonts it needs. Browser only. */
 export async function measure(root: Element, cfg: ResolvedConfig, doc: Document) {
-  const layout = await analyzeLayout(
-    root,
-    { skip: skipSelector(cfg) },
-  );
+  const pageFonts = fontsFor(cfg, doc);
+  // Code points a font with a declared unicode-range is known to have (one without a range may
+  // have anything, so it is not counted on: its words get a picture too, used only if needed).
+  const ranges = [...pageFonts, ...cfg.fallbackFonts]
+    .map((f) => f.unicodeRange)
+    .filter((r): r is string => !!r);
+  const layout = await analyzeLayout(root, {
+    skip: skipSelector(cfg),
+    rasterText: cfg.rasterFallback
+      ? { covered: (cp) => ranges.some((r) => unicodeRangeCovers(r, cp)) }
+      : false,
+  });
   if (!layout.width || !layout.height) {
     throw new Error(
       "html-to-pdf: the element has no size. Is it rendered and visible?",
     );
   }
   const used = familiesFor(layout, cfg);
-  const pageFonts = fontsFor(cfg, doc);
   const inter =
     cfg.bundledInter && used.has("inter") && !hasStaticFace(pageFonts, "inter");
   return {
