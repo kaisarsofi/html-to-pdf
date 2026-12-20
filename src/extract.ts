@@ -1,0 +1,238 @@
+/**
+ * The measuring half of the library: runs in a browser, reads the element's real layout, and
+ * returns it as plain JSON (`extractLayout`). It never imports pdf-lib, so it stays small enough to
+ * inject into a headless page.
+ */
+
+import {
+  resolveConfig,
+  type PdfConfig,
+  type ResolvedConfig,
+} from "./config.js";
+import {
+  discoverUnembeddableFonts,
+  discoverWebFonts,
+  type FontSource,
+} from "./core/font-discovery.js";
+import { IMAGE_DEFAULTS, resolveImageSources } from "./core/image-embed.js";
+import { analyzeLayout } from "./core/layout-extractor.js";
+import { fitImage } from "./core/layout-math.js";
+import type { ImagePrim, Layout } from "./core/layout-types.js";
+import {
+  LAYOUT_FORMAT,
+  LAYOUT_VERSION,
+  serializeFonts,
+  serializeImages,
+  type LayoutConfig,
+  type PdfLayout,
+} from "./core/wire.js";
+import {
+  createDesktopRender,
+  type DesktopRender,
+} from "./render/desktop-frame.js";
+
+export function resolveSource(source: Element | string): Element {
+  if (typeof source !== "string") {
+    if (!source) throw new Error("html-to-pdf: no element was given.");
+    return source;
+  }
+  const found = document.querySelector(source);
+  if (!found) throw new Error(`html-to-pdf: no element matches "${source}".`);
+  return found;
+}
+
+export function fontsFor(cfg: ResolvedConfig, doc: Document): FontSource[] {
+  return cfg.fonts === "auto" ? discoverWebFonts(doc) : cfg.fonts;
+}
+
+/** True when `fonts` has a static (embeddable) face of the family. */
+export function hasStaticFace(fonts: FontSource[], family: string): boolean {
+  return fonts.some(
+    (f) =>
+      f.family.toLowerCase() === family &&
+      !/\s/.test(String(f.weight ?? "").trim()),
+  );
+}
+
+/**
+ * With automatic fonts, tells the caller once if text on the page uses a font that
+ * cannot be embedded (WOFF2 or variable), instead of silently substituting.
+ */
+export function unembeddableFontWarning(
+  cfg: ResolvedConfig,
+  doc: Document,
+  usedFamilies: Set<string>,
+  interBundled = false,
+): string[] {
+  if (cfg.fonts !== "auto") return [];
+  const blocked = discoverUnembeddableFonts(doc).filter(
+    (family) =>
+      usedFamilies.has(family.toLowerCase()) &&
+      !(interBundled && family.toLowerCase() === "inter"),
+  );
+  if (!blocked.length) return [];
+  return [
+    `html-to-pdf: the page's font ${blocked.map((f) => `"${f}"`).join(", ")} is WOFF2 or a variable font, which cannot be embedded, so a standard font is used instead. ` +
+      `For exact text, pass static TTF or WOFF files in the "fonts" option (see the README, "Fonts").`,
+  ];
+}
+
+function familiesUsed(layout: {
+  prims: { type: string; style?: { fontFamily: string } }[];
+}): Set<string> {
+  const used = new Set<string>();
+  for (const p of layout.prims) {
+    if (p.type !== "text" || !p.style) continue;
+    used.add(
+      (p.style.fontFamily.split(",")[0] ?? "")
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .toLowerCase(),
+    );
+  }
+  return used;
+}
+
+/** Families the page's text and the header/footer are set in, lower-cased. */
+function familiesFor(layout: Layout, cfg: ResolvedConfig): Set<string> {
+  const used = familiesUsed(layout);
+  for (const deco of [cfg.page.header, cfg.page.footer]) {
+    if (deco) used.add(primaryFamilyName(deco.fontFamily));
+  }
+  return used;
+}
+
+const primaryFamilyName = (list: string) =>
+  (list.split(",")[0] ?? "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .toLowerCase();
+
+/** The element's measured layout, and the fonts it needs. Browser only. */
+export async function measure(root: Element, cfg: ResolvedConfig, doc: Document) {
+  const layout = await analyzeLayout(
+    root,
+    cfg.render ? { skip: cfg.render.skip } : {},
+  );
+  if (!layout.width || !layout.height) {
+    throw new Error(
+      "html-to-pdf: the element has no size. Is it rendered and visible?",
+    );
+  }
+  const used = familiesFor(layout, cfg);
+  const pageFonts = fontsFor(cfg, doc);
+  const inter =
+    cfg.bundledInter && used.has("inter") && !hasStaticFace(pageFonts, "inter");
+  return {
+    layout,
+    used,
+    pageFonts,
+    inter,
+    title: doc.title?.trim() || undefined,
+    language: doc.documentElement?.lang?.trim() || undefined,
+  };
+}
+
+/**
+ * Measures an element in the browser and returns its layout as plain JSON, for a server to write
+ * the PDF with `renderLayout()` from `@kaisarsofi/html-to-pdf/server`, with no browser there:
+ *
+ *   const layout = await extractLayout('#invoice', { page: { footer: 'Page {page} of {pages}' } });
+ *   await fetch('/api/pdf', { method: 'POST', body: JSON.stringify(layout) });
+ *
+ * Images and fonts travel inside it (fetched and sized here, where the browser can read them), so
+ * the server never requests anything. The result renders to the same PDF `generatePdf` would make.
+ */
+export async function extractLayout(
+  source: Element | string,
+  config: PdfConfig = {},
+): Promise<PdfLayout> {
+  if (config.layout === "flow") {
+    throw new Error(
+      "html-to-pdf: extractLayout supports the default 'preserve' layout only.",
+    );
+  }
+  const cfg = resolveConfig(config);
+  const element = resolveSource(source);
+  const doc = element.ownerDocument;
+
+  let render: DesktopRender | null = null;
+  try {
+    let root: Element = element;
+    if (cfg.render) {
+      render = await createDesktopRender(element, cfg.render);
+      root = render.root;
+    }
+    const m = await measure(root, cfg, doc);
+    const warnings = unembeddableFontWarning(cfg, doc, m.used, m.inter);
+
+    // Images: fetched and sized here, where the browser can read them.
+    const imageCfg = cfg.images.resolution
+      ? { ...IMAGE_DEFAULTS, ...cfg.images.resolution }
+      : null;
+    await resolveImageSources(m.layout.prims as ImagePrim[], {
+      ...(cfg.images.loader ? { loader: cfg.images.loader } : {}),
+      config: imageCfg,
+      warnings,
+      requiredWidth: (p) =>
+        imageCfg
+          ? fitImage(
+              p.naturalW,
+              p.naturalH,
+              p.w,
+              p.h,
+              p.fit ?? "fill",
+              p.posX ?? 0.5,
+              p.posY ?? 0.5,
+            ).w * imageCfg.pixelRatio
+          : 0,
+    });
+    const prims = m.layout.prims.filter(
+      (p) => !(p.type === "image" && !p.bytes),
+    );
+
+    // Fonts: only the faces of families the document uses.
+    const fonts = await serializeFonts(
+      m.pageFonts.filter((f) => m.used.has(f.family.toLowerCase())),
+      warnings,
+    );
+    const fallbackFonts = await serializeFonts(cfg.fallbackFonts, warnings);
+    const { prims: wirePrims, images } = serializeImages(prims);
+
+    const layoutConfig: LayoutConfig = {};
+    if (config.page) layoutConfig.page = config.page;
+    if (config.links !== undefined) layoutConfig.links = config.links;
+    if (config.metadata) layoutConfig.metadata = config.metadata;
+    if (config.outline !== undefined) layoutConfig.outline = config.outline;
+    if (config.bundledFallbackFont !== undefined)
+      layoutConfig.bundledFallbackFont = config.bundledFallbackFont;
+
+    const result: PdfLayout = {
+      format: LAYOUT_FORMAT,
+      version: LAYOUT_VERSION,
+      width: m.layout.width,
+      height: m.layout.height,
+      prims: wirePrims,
+      avoid: m.layout.avoid,
+      breaks: m.layout.breaks ?? [],
+      repeats: m.layout.repeats ?? [],
+      anchors: m.layout.anchors ?? {},
+      headings: m.layout.headings ?? [],
+      notes: m.layout.notes,
+      warnings,
+      ...(m.title ? { title: m.title } : {}),
+      ...(m.language ? { language: m.language } : {}),
+      config: layoutConfig,
+      fonts,
+      fallbackFonts,
+      bundledInter: m.inter,
+      images,
+    };
+    if (cfg.logWarnings && warnings.length)
+      console.warn("[html-to-pdf]", ...warnings);
+    return result;
+  } finally {
+    render?.dispose();
+  }
+}
+

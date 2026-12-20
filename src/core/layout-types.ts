@@ -57,9 +57,11 @@ export type ImagePrim = Rect & {
   type: "image";
   radii: Radii | null;
   alpha: number;
-  /** a URL to fetch, or already-encoded PNG bytes */
+  /** a URL to fetch, or already-encoded PNG or JPEG bytes */
   src?: string;
   bytes?: Uint8Array;
+  /** in a serialised layout: the key of the image's bytes in `resources.images` */
+  ref?: string;
   naturalW?: number;
   naturalH?: number;
   fit: string;
@@ -137,7 +139,16 @@ export type ShadowPrim = Rect & {
   cutout: boolean;
 };
 
-export type LinkPrim = Rect & { type: "link"; href: string; alpha: number };
+/**
+ * A clickable area. `href` is an external URL (http, https, mailto, tel); a link to an element of the
+ * document itself has `dest`, the id of that element in `Layout.anchors`, and jumps to its page.
+ */
+export type LinkPrim = Rect & {
+  type: "link";
+  href: string;
+  dest?: string;
+  alpha: number;
+};
 export type ClipStartPrim = Rect & { type: "clip-start"; radii: Radii | null };
 export type ClipEndPrim = { type: "clip-end" };
 
@@ -185,6 +196,20 @@ export const isScopePrim = (
   p.type === "transform-end" ||
   p.type === "shape-clip-end";
 
+/**
+ * A table whose header row(s) can be repeated at the top of every page the table continues on.
+ * `top`/`bottom` are the table's edges, `headTop`/`headBottom` its `<thead>`'s.
+ */
+export type RepeatBand = {
+  top: number;
+  bottom: number;
+  headTop: number;
+  headBottom: number;
+};
+
+/** A heading, for the PDF's bookmark outline. `level` is 1 for `<h1>` ... 6 for `<h6>`. */
+export type Heading = { level: number; text: string; y: number };
+
 export type Layout = {
   prims: Prim[];
   avoid: AvoidBand[];
@@ -192,4 +217,12 @@ export type Layout = {
   height: number;
   /** Effects the page uses that are not drawn (inset shadows, filters...). Informational, not errors. */
   notes: string[];
+  /** Positions where a new page must start (`break-before: page`, `break-after: page`). */
+  breaks?: number[];
+  /** Tables whose header repeats on each page they continue on. */
+  repeats?: RepeatBand[];
+  /** Ids that links inside the document point to, and where each element starts. */
+  anchors?: Record<string, number>;
+  /** Headings in document order, for the outline. */
+  headings?: Heading[];
 };

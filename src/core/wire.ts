@@ -1,0 +1,486 @@
+/**
+ * wire.ts
+ *
+ * The serialised layout: what `extractLayout()` returns in the browser and `renderLayout()` accepts
+ * on a server. Plain JSON (binary resources as base64), versioned, and checked on the way in, because
+ * on a server it arrives from a client and must be treated as untrusted input.
+ */
+
+import type { PdfConfig } from "../config.js";
+import type { FontSource } from "./font-registry.js";
+import type {
+  Heading,
+  Layout,
+  Prim,
+  RepeatBand,
+} from "./layout-types.js";
+import type { AvoidBand } from "./page-breaker.js";
+
+export const LAYOUT_FORMAT = "html-to-pdf/layout";
+export const LAYOUT_VERSION = 1;
+
+/** A font as sent in a layout: the file's bytes, base64. */
+export type SerializedFont = {
+  family: string;
+  weight?: number | string;
+  style?: string;
+  unicodeRange?: string;
+  /** base64 */
+  data: string;
+};
+
+/** The options a layout carries for the side that renders it. All of it plain data. */
+export type LayoutConfig = Pick<
+  PdfConfig,
+  "page" | "links" | "metadata" | "outline" | "bundledFallbackFont"
+>;
+
+/**
+ * A measured document, ready to be written as a PDF anywhere. Produced by `extractLayout()` in the
+ * browser; `JSON.stringify` it to send it. Geometry is in CSS px from the top-left of the element.
+ */
+export type PdfLayout = {
+  format: typeof LAYOUT_FORMAT;
+  version: typeof LAYOUT_VERSION;
+  width: number;
+  height: number;
+  prims: Prim[];
+  avoid: AvoidBand[];
+  breaks: number[];
+  repeats: RepeatBand[];
+  anchors: Record<string, number>;
+  headings: Heading[];
+  notes: string[];
+  /** found while measuring (fonts that cannot be embedded, blocked images) */
+  warnings: string[];
+  /** the page's `<title>` and `<html lang>` */
+  title?: string;
+  language?: string;
+  /** the options the PDF was requested with; the renderer may override them */
+  config: LayoutConfig;
+  fonts: SerializedFont[];
+  fallbackFonts: SerializedFont[];
+  /** the renderer adds its own copy of the bundled Inter (the page uses Inter but cannot embed it) */
+  bundledInter: boolean;
+  /** image bytes by key, base64; image prims point here with `ref` */
+  images: Record<string, string>;
+};
+
+// ---- base64 -------------------------------------------------------------------------------------
+
+type BufferLike = {
+  from(data: Uint8Array | string, encoding?: string): Uint8Array & {
+    toString(encoding: string): string;
+  };
+};
+const NodeBuffer = (globalThis as { Buffer?: BufferLike }).Buffer;
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (NodeBuffer) return NodeBuffer.from(bytes).toString("base64");
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(base64: string): Uint8Array {
+  if (NodeBuffer) {
+    // A copy, not a view: Node's Buffer shares a pooled ArrayBuffer, and pdf-lib's JPEG reader
+    // reads `bytes.buffer` from offset 0, so a view would hand it someone else's bytes.
+    return new Uint8Array(NodeBuffer.from(base64, "base64"));
+  }
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Decoded size of a base64 string, without decoding it. */
+const base64Size = (s: string) =>
+  Math.floor((s.length * 3) / 4) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0);
+
+// ---- encode (browser) ---------------------------------------------------------------------------
+
+/** Font bytes: given, or fetched from the font's URL. */
+async function fontBytes(src: FontSource): Promise<Uint8Array> {
+  if (src.bytes)
+    return src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes);
+  const res = await fetch(src.url!);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export async function serializeFonts(
+  list: FontSource[],
+  warnings: string[],
+): Promise<SerializedFont[]> {
+  const out = await Promise.all(
+    list.map(async (src): Promise<SerializedFont | null> => {
+      try {
+        const bytes = await fontBytes(src);
+        return {
+          family: src.family,
+          ...(src.weight !== undefined ? { weight: src.weight } : {}),
+          ...(src.style !== undefined ? { style: src.style } : {}),
+          ...(src.unicodeRange ? { unicodeRange: src.unicodeRange } : {}),
+          data: bytesToBase64(bytes),
+        };
+      } catch (err) {
+        warnings.push(
+          `html-to-pdf: could not read font "${src.family}" (${src.url ?? "inline bytes"}): ${err instanceof Error ? err.message : String(err)}. A standard font is used instead.`,
+        );
+        return null;
+      }
+    }),
+  );
+  return out.filter((f): f is SerializedFont => f !== null);
+}
+
+/** Moves image bytes out of the prims into a keyed table (each distinct image once). */
+export function serializeImages(prims: Prim[]): {
+  prims: Prim[];
+  images: Record<string, string>;
+} {
+  const keys = new Map<Uint8Array, string>();
+  const images: Record<string, string> = {};
+  const out = prims.map((p) => {
+    if (p.type !== "image" || !p.bytes) return p;
+    let key = keys.get(p.bytes);
+    if (!key) {
+      key = `i${keys.size}`;
+      keys.set(p.bytes, key);
+      images[key] = bytesToBase64(p.bytes);
+    }
+    const { bytes: _bytes, src: _src, ...rest } = p;
+    return { ...rest, ref: key };
+  });
+  return { prims: out, images };
+}
+
+// ---- decode (anywhere) --------------------------------------------------------------------------
+
+export function deserializeFonts(list: SerializedFont[]): FontSource[] {
+  return list.map((f) => ({
+    family: f.family,
+    ...(f.weight !== undefined ? { weight: f.weight } : {}),
+    ...(f.style !== undefined ? { style: f.style } : {}),
+    ...(f.unicodeRange ? { unicodeRange: f.unicodeRange } : {}),
+    bytes: base64ToBytes(f.data),
+  }));
+}
+
+/** The layout the writer draws: image refs replaced by their decoded bytes (shared per image). */
+export function toLayout(wire: PdfLayout): Layout {
+  const decoded = new Map<string, Uint8Array>();
+  const prims = wire.prims.map((p) => {
+    if (p.type !== "image" || !p.ref) return p;
+    let bytes = decoded.get(p.ref);
+    if (!bytes) {
+      const data = wire.images[p.ref];
+      if (data === undefined) return p;
+      bytes = base64ToBytes(data);
+      decoded.set(p.ref, bytes);
+    }
+    const { ref: _ref, src: _src, ...rest } = p;
+    return { ...rest, bytes };
+  });
+  return {
+    prims,
+    avoid: wire.avoid,
+    width: wire.width,
+    height: wire.height,
+    notes: wire.notes,
+    breaks: wire.breaks,
+    repeats: wire.repeats,
+    anchors: wire.anchors,
+    headings: wire.headings,
+  };
+}
+
+// ---- validate (server) --------------------------------------------------------------------------
+
+/** Caps on what a layout may contain. A layout over any of them is refused. */
+export type LayoutLimits = {
+  /** Default 200,000. */
+  maxPrims?: number;
+  /** Decoded bytes of all images together. Default 50 MB. */
+  maxImageBytes?: number;
+  /** Decoded bytes of all fonts together. Default 30 MB. */
+  maxFontBytes?: number;
+  /** Default 64. */
+  maxFonts?: number;
+  /** Pages the PDF may have. Default 1,000. */
+  maxPages?: number;
+  /** Document height in CSS px. Default 2,000,000. */
+  maxHeight?: number;
+};
+
+export const DEFAULT_LIMITS: Required<LayoutLimits> = {
+  maxPrims: 200_000,
+  maxImageBytes: 50 * 1024 * 1024,
+  maxFontBytes: 30 * 1024 * 1024,
+  maxFonts: 64,
+  maxPages: 1000,
+  maxHeight: 2_000_000,
+};
+
+/** Thrown by `validateLayout` (and so by `renderLayout`) for a layout it will not render. */
+export class LayoutError extends Error {
+  constructor(message: string) {
+    super(`html-to-pdf: invalid layout: ${message}`);
+    this.name = "LayoutError";
+  }
+}
+
+const PRIM_TYPES = new Set([
+  "rect",
+  "gradient",
+  "alpha-gradient",
+  "border",
+  "image",
+  "text",
+  "vector",
+  "shadow",
+  "link",
+  "clip-start",
+  "clip-end",
+  "transform-start",
+  "transform-end",
+  "shape-clip-start",
+  "shape-clip-end",
+]);
+const OPENERS: Record<string, string> = {
+  "clip-start": "clip-end",
+  "transform-start": "transform-end",
+  "shape-clip-start": "shape-clip-end",
+};
+const CLOSERS = new Set(Object.values(OPENERS));
+const SAFE_LINK = /^(https?:|mailto:|tel:)/i;
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Every number in `value` is finite, and it nests no deeper than `depth`. */
+function finiteDeep(value: unknown, depth = 8): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (depth <= 0) return false;
+  if (Array.isArray(value)) return value.every((v) => finiteDeep(v, depth - 1));
+  if (isObject(value))
+    return Object.values(value).every((v) => finiteDeep(v, depth - 1));
+  return true;
+}
+
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+
+/**
+ * Checks that `input` is a layout this package can render, within `limits`, and returns it typed.
+ * Throws `LayoutError` otherwise. `renderLayout` calls this itself; call it directly to reject a
+ * request before doing anything else with it.
+ */
+export function validateLayout(
+  input: unknown,
+  limits: LayoutLimits = {},
+): PdfLayout {
+  const lim = { ...DEFAULT_LIMITS, ...limits };
+  const fail = (message: string): never => {
+    throw new LayoutError(message);
+  };
+  if (typeof input === "string") {
+    try {
+      input = JSON.parse(input);
+    } catch {
+      fail("not valid JSON");
+    }
+  }
+  if (!isObject(input)) return fail("not an object");
+  const l = input;
+  if (l.format !== LAYOUT_FORMAT)
+    fail(`"format" must be "${LAYOUT_FORMAT}"`);
+  if (l.version !== LAYOUT_VERSION)
+    fail(
+      `version ${String(l.version)} is not supported (this package reads version ${LAYOUT_VERSION}); extract and render with the same package version`,
+    );
+  if (!num(l.width) || (l.width as number) <= 0 || (l.width as number) > 20000)
+    fail('"width" must be a positive number of CSS px (at most 20000)');
+  if (!num(l.height) || (l.height as number) <= 0 || (l.height as number) > lim.maxHeight)
+    fail(`"height" must be a positive number of CSS px (at most ${lim.maxHeight})`);
+
+  // Prims: known types, finite geometry, balanced scopes, safe links, bounded text.
+  if (!Array.isArray(l.prims)) fail('"prims" must be an array');
+  const prims = l.prims as unknown[];
+  if (prims.length > lim.maxPrims)
+    fail(`${prims.length} prims, more than the limit of ${lim.maxPrims}`);
+  const images = isObject(l.images) ? l.images : fail('"images" must be an object');
+  const scopes: string[] = [];
+  prims.forEach((p, i) => {
+    if (!isObject(p) || typeof p.type !== "string" || !PRIM_TYPES.has(p.type))
+      fail(`prim ${i} has an unknown type`);
+    const prim = p as Record<string, unknown> & { type: string };
+    if (!finiteDeep(prim)) fail(`prim ${i} has a non-finite number or nests too deeply`);
+    if (prim.type in OPENERS) scopes.push(OPENERS[prim.type]!);
+    else if (CLOSERS.has(prim.type)) {
+      if (scopes.pop() !== prim.type) fail(`prim ${i} closes a scope that is not open`);
+      return;
+    }
+    if (scopes.length > 512) fail("scopes nest deeper than 512");
+    for (const k of ["x", "y", "w", "h"]) {
+      if (!num(prim[k])) fail(`prim ${i} needs a numeric "${k}"`);
+    }
+    if (prim.type === "text") {
+      if (typeof prim.text !== "string" || prim.text.length > 10000)
+        fail(`prim ${i}: "text" must be a string of at most 10000 characters`);
+      const style = prim.style;
+      if (
+        !isObject(style) ||
+        typeof style.fontFamily !== "string" ||
+        style.fontFamily.length > 1000 ||
+        !num(style.fontSizePt) ||
+        (style.fontSizePt as number) <= 0 ||
+        (style.fontSizePt as number) > 2000 ||
+        !isObject(style.color)
+      )
+        fail(`prim ${i}: text needs a valid "style"`);
+      if (!num(prim.baseline)) fail(`prim ${i}: text needs a numeric "baseline"`);
+    } else if (prim.type === "image") {
+      if ("bytes" in prim || "src" in prim)
+        fail(`prim ${i}: a serialised image refers to its bytes with "ref"`);
+      if (typeof prim.ref !== "string" || !(prim.ref in images))
+        fail(`prim ${i}: image "ref" is missing from "images"`);
+    } else if (prim.type === "link") {
+      if (typeof prim.href !== "string" || prim.href.length > 4000)
+        fail(`prim ${i}: link needs an "href"`);
+      if (prim.dest !== undefined) {
+        if (typeof prim.dest !== "string" || prim.dest.length > 500)
+          fail(`prim ${i}: link "dest" must be a short string`);
+      } else if (!SAFE_LINK.test(prim.href as string)) {
+        fail(`prim ${i}: only http, https, mailto and tel links are allowed`);
+      }
+    } else if (prim.type === "vector") {
+      const shapes = prim.shapes;
+      if (!Array.isArray(shapes) || shapes.length > 20000)
+        fail(`prim ${i}: "shapes" must be an array of at most 20000`);
+      for (const s of shapes as unknown[]) {
+        if (!isObject(s) || !Array.isArray(s.segments) || !Array.isArray(s.matrix))
+          fail(`prim ${i}: each shape needs "segments" and "matrix"`);
+      }
+    } else if (prim.type === "shape-clip-start") {
+      if (!Array.isArray(prim.segments)) fail(`prim ${i}: needs "segments"`);
+    } else if (prim.type === "transform-start") {
+      if (!Array.isArray(prim.matrix) || prim.matrix.length !== 6)
+        fail(`prim ${i}: "matrix" must have 6 numbers`);
+    } else if (prim.type === "border") {
+      if (!Array.isArray(prim.sides) || prim.sides.length !== 4)
+        fail(`prim ${i}: "sides" must have 4 entries`);
+    } else if (prim.type === "gradient") {
+      if (!Array.isArray(prim.stops) || !prim.stops.length || !isObject(prim.axis))
+        fail(`prim ${i}: gradient needs "stops" and "axis"`);
+    } else if (prim.type === "alpha-gradient" || prim.type === "shadow") {
+      const list = prim.type === "shadow" ? prim.layers : prim.bands;
+      if (!Array.isArray(list) || list.length > 1000)
+        fail(`prim ${i}: needs a short list of ${prim.type === "shadow" ? "layers" : "bands"}`);
+    }
+  });
+  if (scopes.length) fail(`${scopes.length} scope(s) are never closed`);
+
+  // Resources, within size limits.
+  let imageBytes = 0;
+  for (const [key, data] of Object.entries(images)) {
+    if (typeof data !== "string") fail(`image "${key}" must be base64 text`);
+    imageBytes += base64Size(data as string);
+  }
+  if (imageBytes > lim.maxImageBytes)
+    fail(`images total ${imageBytes} bytes, more than the limit of ${lim.maxImageBytes}`);
+  let fontBytesTotal = 0;
+  let fontCount = 0;
+  for (const key of ["fonts", "fallbackFonts"] as const) {
+    if (!Array.isArray(l[key])) fail(`"${key}" must be an array`);
+    for (const f of l[key] as unknown[]) {
+      if (!isObject(f) || typeof f.family !== "string" || typeof f.data !== "string")
+        fail(`each of "${key}" needs "family" and base64 "data"`);
+      fontBytesTotal += base64Size((f as { data: string }).data);
+      fontCount++;
+    }
+  }
+  if (fontCount > lim.maxFonts) fail(`${fontCount} fonts, more than the limit of ${lim.maxFonts}`);
+  if (fontBytesTotal > lim.maxFontBytes)
+    fail(`fonts total ${fontBytesTotal} bytes, more than the limit of ${lim.maxFontBytes}`);
+
+  // Everything else: the right shapes.
+  const bands = (key: string) => {
+    const v = l[key];
+    const ok =
+      Array.isArray(v) &&
+      v.every((b) =>
+        isObject(b)
+          ? Object.values(b).every((x) => typeof x !== "number" || Number.isFinite(x))
+          : num(b),
+      );
+    if (!ok) fail(`"${key}" must be an array of numbers or bands`);
+    return v as unknown[];
+  };
+  if (bands("avoid").length > lim.maxPrims * 2) fail('"avoid" is too long');
+  if (bands("breaks").length > 10000) fail('"breaks" is too long');
+  if (bands("repeats").length > 10000) fail('"repeats" is too long');
+  const headings = bands("headings");
+  if (headings.length > 10000) fail('"headings" is too long');
+  for (const h of headings) {
+    if (!isObject(h) || !num(h.level) || !num(h.y) || typeof h.text !== "string" || h.text.length > 1000)
+      fail('each heading needs "level", "y" and a short "text"');
+  }
+  if (!isObject(l.anchors) || !Object.values(l.anchors).every(num))
+    fail('"anchors" must map ids to positions');
+  if (Object.keys(l.anchors as object).length > 100000) fail('"anchors" is too long');
+  for (const key of ["notes", "warnings"]) {
+    if (!Array.isArray(l[key]) || !(l[key] as unknown[]).every((s) => typeof s === "string"))
+      fail(`"${key}" must be an array of strings`);
+  }
+  if (l.title !== undefined && (typeof l.title !== "string" || l.title.length > 1000))
+    fail('"title" must be a short string');
+  if (l.language !== undefined && (typeof l.language !== "string" || l.language.length > 50))
+    fail('"language" must be a short string');
+  if (typeof l.bundledInter !== "boolean") fail('"bundledInter" must be true or false');
+  validateConfig(l.config, fail);
+
+  return l as unknown as PdfLayout;
+}
+
+function validateConfig(config: unknown, fail: (m: string) => never): void {
+  if (!isObject(config)) fail('"config" must be an object');
+  const c = config as Record<string, unknown>;
+  if (!finiteDeep(c, 6)) fail('"config" has a non-finite number or nests too deeply');
+  const page = c.page;
+  if (page === undefined) return;
+  if (!isObject(page)) fail('"config.page" must be an object');
+  const p = page as Record<string, unknown>;
+  if (isObject(p.size)) {
+    const { width, height } = p.size as Record<string, unknown>;
+    if (!num(width) || !num(height) || (width as number) < 36 || (height as number) < 36 || (width as number) > 14400 || (height as number) > 14400)
+      fail('"config.page.size" must be between 36 and 14400 points each way');
+  } else if (p.size !== undefined && p.size !== "A4" && p.size !== "LETTER") {
+    fail('"config.page.size" must be "A4", "LETTER" or { width, height }');
+  }
+  const m = p.margin;
+  const okMargin = (v: unknown) => v === undefined || (num(v) && (v as number) >= 0 && (v as number) <= 2000);
+  if (typeof m === "number") {
+    if (!okMargin(m)) fail('"config.page.margin" must be between 0 and 2000 points');
+  } else if (m !== undefined) {
+    if (!isObject(m) || !okMargin(m.top) || !okMargin(m.bottom) || !okMargin(m.left))
+      fail('"config.page.margin" must be between 0 and 2000 points');
+  }
+  for (const key of ["header", "footer"]) {
+    const t = p[key];
+    if (t === undefined || t === null) continue;
+    if (typeof t === "string") {
+      if (t.length > 1000) fail(`"config.page.${key}" is too long`);
+    } else if (isObject(t)) {
+      for (const part of ["left", "center", "right", "fontFamily"]) {
+        const v = t[part];
+        if (v !== undefined && (typeof v !== "string" || v.length > 1000))
+          fail(`"config.page.${key}.${part}" must be a short string`);
+      }
+      if (t.fontSize !== undefined && (!num(t.fontSize) || (t.fontSize as number) <= 0 || (t.fontSize as number) > 200))
+        fail(`"config.page.${key}.fontSize" must be between 0 and 200`);
+    } else fail(`"config.page.${key}" must be a string or an object`);
+  }
+}

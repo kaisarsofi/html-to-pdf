@@ -15,7 +15,9 @@ import {
   PDFBool,
   PDFDict,
   PDFDocument,
+  PDFHexString,
   PDFName,
+  PDFNull,
   PDFOperator,
   PDFString,
   LineCapStyle,
@@ -40,6 +42,7 @@ import {
   setLineWidth,
   setStrokingColor,
   stroke,
+  type PDFImage,
   type PDFOperator as Operator,
   type PDFPage,
   type PDFRef,
@@ -50,6 +53,7 @@ import { createRegistry } from "../fonts/runtime.js";
 import {
   createImageEmbedder,
   IMAGE_DEFAULTS,
+  sniffImageKind,
   type ImageLoader,
   type ImageResolution,
 } from "./image-embed.js";
@@ -63,7 +67,7 @@ import {
   type Matrix2D,
   type Radii,
 } from "./layout-math.js";
-import type { Layout, Prim } from "./layout-types.js";
+import type { Layout, Prim, RepeatBand } from "./layout-types.js";
 import { drawRunText } from "./text-draw.js";
 
 const PX_TO_PT = 72 / 96;
@@ -83,6 +87,22 @@ export type LayoutWriteOptions = FontSetup & {
   /** false embeds every image exactly as fetched */
   imageResolution?: Partial<ImageResolution> | false;
   pageBackground?: { r: number; g: number; b: number } | null;
+  /** per page (parallel to `cuts`): the index of the `layout.repeats` entry drawn at its top */
+  pageRepeats?: (number | null)[];
+  header?: PageDecoration | null;
+  footer?: PageDecoration | null;
+  /** value of the `{title}` token */
+  title?: string;
+  /** value of the `{date}` token */
+  date?: string;
+  /** headings down to this level go in the bookmark outline; 0 or undefined for none */
+  outlineLevels?: number;
+  metadata?: PdfMetadata;
+  /**
+   * false: never fetch an image `src` or font `url` (on a server, a layout from a client must not
+   * make it request arbitrary addresses). Default true.
+   */
+  fetch?: boolean;
 };
 
 /** Operators for a rounded rectangle; x, yBottom, w, h and radii in PDF points. */
@@ -182,9 +202,30 @@ export async function writeLayoutPdf(
   const textPrims = layout.prims.filter(
     (p): p is Extract<Prim, { type: "text" }> => p.type === "text",
   );
-  await fonts.prepareText(
-    textPrims.map((p) => ({ run: p.style, text: p.text })),
-  );
+  const decorationRuns = [options.header, options.footer]
+    .filter((d): d is PageDecoration => !!d)
+    .flatMap((d) =>
+      [d.left, d.center, d.right]
+        .filter((t): t is string => !!t)
+        .map((t) => ({
+          run: {
+            fontFamily: d.fontFamily,
+            fontWeight: 400,
+            bold: false,
+            italic: false,
+          },
+          text: fillTemplate(t, {
+            page: "0123456789",
+            pages: "0123456789",
+            title: options.title ?? "",
+            date: options.date ?? "",
+          }),
+        })),
+    );
+  await fonts.prepareText([
+    ...textPrims.map((p) => ({ run: p.style, text: p.text })),
+    ...decorationRuns,
+  ]);
 
   const warnings = fonts.warnings;
   const imageCfg: ImageResolution | null =
@@ -196,6 +237,30 @@ export async function writeLayoutPdf(
     config: imageCfg,
     warnings,
   });
+
+  // Image bytes already in hand (a serialised layout's resources, a rasterised SVG): embedded once
+  // per distinct array, as PNG or JPEG by their signature.
+  const byteImages = new WeakMap<Uint8Array, Promise<PDFImage | null>>();
+  const embedBytes = (bytes: Uint8Array): Promise<PDFImage | null> => {
+    let hit = byteImages.get(bytes);
+    if (!hit) {
+      const kind = sniffImageKind(bytes);
+      hit = (
+        kind === "jpg"
+          ? pdfDoc.embedJpg(bytes)
+          : kind === "png"
+            ? pdfDoc.embedPng(bytes)
+            : Promise.reject(new Error("unsupported image format"))
+      ).catch((err: unknown) => {
+        warnings.push(
+          `html-to-pdf: could not embed an image: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+      });
+      byteImages.set(bytes, hit);
+    }
+    return hit;
+  };
 
   const alphaRefs = new Map<string, PDFRef>();
   let shadingCounter = 0;
@@ -304,18 +369,43 @@ export async function writeLayoutPdf(
   const pageContentHeightPt =
     options.pageHeightPt - options.marginTopPt - options.marginBottomPt;
   const contentWidthPt = options.pageWidthPt - options.marginLeftPt * 2;
-  let pageCount = 0;
+  const contentTopPt = options.pageHeightPt - options.marginTopPt;
 
+  // The pages: each is a slice [top, bottom) of the document, optionally with a repeated table
+  // header drawn above it.
+  const slices: { top: number; bottom: number; repeat: RepeatBand | null }[] =
+    [];
   for (let i = 0; i < options.cuts.length - 1; i++) {
     const top = options.cuts[i]!;
     const bottom = options.cuts[i + 1]!;
     if (bottom - top < 0.5 && i > 0) continue;
+    const r = options.pageRepeats?.[i];
+    const repeat =
+      r !== null && r !== undefined ? (layout.repeats?.[r] ?? null) : null;
+    slices.push({ top, bottom, repeat });
+  }
 
-    const page = pdfDoc.addPage([options.pageWidthPt, options.pageHeightPt]);
-    pageCount++;
+  const pageRefs: PDFRef[] = [];
+  const internalLinks: {
+    page: PDFPage;
+    rect: [number, number, number, number];
+    dest: string;
+  }[] = [];
+
+  /**
+   * Draws the document between `top` and `bottom` (CSS px) onto `page`, with `top` landing at
+   * `originTopPt` (PDF points from the page bottom), clipped to the rectangle `clip`.
+   */
+  async function drawRegion(
+    page: PDFPage,
+    top: number,
+    bottom: number,
+    originTopPt: number,
+    clipRect: { yb: number; h: number },
+    withLinks: boolean,
+  ): Promise<void> {
     const X = (px: number) => options.marginLeftPt + px * k;
-    const Y = (py: number) =>
-      options.pageHeightPt - options.marginTopPt - (py - top) * k;
+    const Y = (py: number) => originTopPt - (py - top) * k;
     const box = (p: { x: number; y: number; w: number; h: number }) => ({
       x: X(p.x),
       yb: Y(p.y + p.h),
@@ -323,28 +413,14 @@ export async function writeLayoutPdf(
       h: p.h * k,
     });
 
-    if (options.pageBackground) {
-      page.drawRectangle({
-        x: 0,
-        y: 0,
-        width: options.pageWidthPt,
-        height: options.pageHeightPt,
-        color: rgb(
-          options.pageBackground.r,
-          options.pageBackground.g,
-          options.pageBackground.b,
-        ),
-      });
-    }
-
-    // Everything on this page is clipped to its content area.
+    // Everything in the region is clipped to it.
     page.pushOperators(
       pushGraphicsState(),
       ...pathOps(
         options.marginLeftPt,
-        options.marginBottomPt,
+        clipRect.yb,
         contentWidthPt,
-        pageContentHeightPt,
+        clipRect.h,
         null,
       ),
       clip(),
@@ -373,12 +449,22 @@ export async function writeLayoutPdf(
       0,
       -k,
       options.marginLeftPt,
-      options.pageHeightPt - options.marginTopPt + top * k,
+      originTopPt + top * k,
     ];
     const fromPage = invertMatrix(toPage);
-    // Content inside a transform can land away from where its untransformed box sits, so it is not
-    // skipped for being "off this page"; the page clip still keeps it from leaking.
-    let transformDepth = 0;
+    // Content inside a transform lands away from where its untransformed box sits, so whether it
+    // is on this page is decided from where the transforms (outermost first) really put it.
+    const transforms: Matrix2D[] = [];
+    const verticalExtent = (r: { x: number; y: number; w: number; h: number }) => {
+      const m = transforms[transforms.length - 1]!;
+      const ys = [
+        [r.x, r.y],
+        [r.x + r.w, r.y],
+        [r.x, r.y + r.h],
+        [r.x + r.w, r.y + r.h],
+      ].map(([x, y]) => m[1] * x! + m[3] * y! + m[5]);
+      return { top: Math.min(...ys), bottom: Math.max(...ys) };
+    };
 
     for (const p of layout.prims) {
       if (
@@ -386,12 +472,16 @@ export async function writeLayoutPdf(
         p.type === "transform-end" ||
         p.type === "shape-clip-end"
       ) {
-        if (p.type === "transform-end") transformDepth--;
+        if (p.type === "transform-end") transforms.pop();
         page.pushOperators(popGraphicsState());
         continue;
       }
       if (p.type === "transform-start") {
-        transformDepth++;
+        transforms.push(
+          transforms.length
+            ? multiplyMatrix(transforms[transforms.length - 1]!, p.matrix)
+            : p.matrix,
+        );
         // The same move in page space: toPage * matrix * toPage^-1.
         const m = fromPage
           ? multiplyMatrix(multiplyMatrix(toPage, p.matrix), fromPage)
@@ -434,7 +524,14 @@ export async function writeLayoutPdf(
         );
         continue;
       }
-      if (transformDepth === 0 && (p.y + p.h < top || p.y > bottom)) continue;
+      // Strictly outside the region: a line that starts exactly at the cut belongs to the next
+      // page only. (Drawing it here too, clipped away, would leave invisible duplicate text that
+      // copy, search and screen readers still find.)
+      const extent = transforms.length
+        ? verticalExtent(p)
+        : { top: p.y, bottom: p.y + p.h };
+      if (extent.bottom <= top + 0.01 || extent.top >= bottom - 0.01) continue;
+      if (p.type === "link" && !withLinks) continue;
       const b = box(p);
 
       if (p.type === "shadow") {
@@ -675,7 +772,7 @@ export async function writeLayoutPdf(
           0,
           -k * sy,
           options.marginLeftPt + k * tx,
-          options.pageHeightPt - options.marginTopPt - k * (ty - top),
+          originTopPt - k * (ty - top),
         ];
         for (const shape of p.shapes) {
           const ops: Operator[] = [
@@ -728,6 +825,15 @@ export async function writeLayoutPdf(
           page.pushOperators(...ops);
         }
       } else if (p.type === "link") {
+        if (p.dest !== undefined) {
+          // A link inside the document: its target page may not exist yet, so it is added at the end.
+          internalLinks.push({
+            page,
+            rect: [b.x, b.yb, b.x + b.w, b.yb + b.h],
+            dest: p.dest,
+          });
+          continue;
+        }
         // A real, clickable PDF link over the text/image, with no visible border.
         const annotation = pdfDoc.context.obj({
           Type: "Annot",
@@ -739,8 +845,10 @@ export async function writeLayoutPdf(
         page.node.addAnnot(pdfDoc.context.register(annotation));
       } else if (p.type === "image") {
         let embedded = p.bytes
-          ? await pdfDoc.embedPng(p.bytes)
-          : await images.embed(p.src!, requiredWidth.get(p.src!));
+          ? await embedBytes(p.bytes)
+          : p.src && options.fetch !== false
+            ? await images.embed(p.src, requiredWidth.get(p.src))
+            : null;
         if (embedded && p.smooth) {
           const stream = pdfDoc.context.lookup(embedded.ref) as
             | { dict?: PDFDict }
@@ -799,10 +907,269 @@ export async function writeLayoutPdf(
       }
     }
 
-    // Close the page clip.
+    // Close the region clip.
     page.pushOperators(popGraphicsState());
   }
 
+  for (const slice of slices) {
+    const page = pdfDoc.addPage([options.pageWidthPt, options.pageHeightPt]);
+    pageRefs.push(page.ref);
+
+    if (options.pageBackground) {
+      page.drawRectangle({
+        x: 0,
+        y: 0,
+        width: options.pageWidthPt,
+        height: options.pageHeightPt,
+        color: rgb(
+          options.pageBackground.r,
+          options.pageBackground.g,
+          options.pageBackground.b,
+        ),
+      });
+    }
+
+    if (slice.repeat) {
+      // The table's header goes at the top of the page; the page's own slice starts below it.
+      const { headTop, headBottom } = slice.repeat;
+      const reservedPt = (headBottom - headTop) * k;
+      await drawRegion(
+        page,
+        slice.top,
+        slice.bottom,
+        contentTopPt - reservedPt,
+        { yb: options.marginBottomPt, h: pageContentHeightPt - reservedPt },
+        true,
+      );
+      await drawRegion(
+        page,
+        headTop,
+        headBottom,
+        contentTopPt,
+        { yb: contentTopPt - reservedPt, h: reservedPt },
+        false,
+      );
+    } else {
+      await drawRegion(
+        page,
+        slice.top,
+        slice.bottom,
+        contentTopPt,
+        { yb: options.marginBottomPt, h: pageContentHeightPt },
+        true,
+      );
+    }
+  }
+  const pageCount = slices.length;
+
+  // Where a document position (CSS px) ends up: its page and its height on that page.
+  const locate = (y: number): { page: number; yPt: number } => {
+    let i = slices.findIndex((s) => y >= s.top - 0.5 && y < s.bottom - 0.5);
+    if (i < 0) i = y < 0 ? 0 : slices.length - 1;
+    const s = slices[i]!;
+    const reservedPt = s.repeat
+      ? (s.repeat.headBottom - s.repeat.headTop) * k
+      : 0;
+    const yPt = contentTopPt - reservedPt - (Math.max(y, s.top) - s.top) * k;
+    return { page: i, yPt: Math.min(options.pageHeightPt, yPt + 4) };
+  };
+  const destination = (y: number) => {
+    const at = locate(y);
+    return pdfDoc.context.obj([
+      pageRefs[at.page]!,
+      PDFName.of("XYZ"),
+      PDFNull,
+      at.yPt,
+      PDFNull,
+    ]);
+  };
+
+  // Links to a place inside the document.
+  for (const link of internalLinks) {
+    const y = layout.anchors?.[link.dest];
+    if (y === undefined) continue;
+    const annotation = pdfDoc.context.obj({
+      Type: "Annot",
+      Subtype: "Link",
+      Rect: link.rect,
+      Border: [0, 0, 0],
+      Dest: destination(y),
+    });
+    link.page.node.addAnnot(pdfDoc.context.register(annotation));
+  }
+
+  // Headers and footers, now that the page count is known.
+  if (options.header || options.footer) {
+    const pages = pdfDoc.getPages();
+    pages.forEach((page, i) => {
+      const values = {
+        page: String(i + 1),
+        pages: String(pageCount),
+        title: options.title ?? "",
+        date: options.date ?? "",
+      };
+      if (options.header)
+        drawDecoration(page, options.header, values, "header");
+      if (options.footer)
+        drawDecoration(page, options.footer, values, "footer");
+    });
+  }
+
+  // The bookmark outline, from the document's headings.
+  if (options.outlineLevels && layout.headings?.length && pageCount > 0) {
+    const entries = layout.headings
+      .filter((h) => h.level <= options.outlineLevels! && h.text.trim())
+      .map((h) => ({ ...h, dest: destination(h.y) }));
+    if (entries.length) addOutline(pdfDoc, entries);
+  }
+
+  applyMetadata(pdfDoc, options.metadata);
+
   images.finish();
   return { bytes: await pdfDoc.save(), warnings, pageCount };
+
+  function drawDecoration(
+    page: PDFPage,
+    deco: PageDecoration,
+    values: Record<string, string>,
+    where: "header" | "footer",
+  ): void {
+    const size = deco.fontSize;
+    const run = {
+      fontFamily: deco.fontFamily,
+      fontWeight: 400,
+      bold: false,
+      italic: false,
+      fontSizePt: size,
+      color: deco.color,
+    };
+    const font = fonts.resolve(run);
+    // Vertically centred in the margin band.
+    const band =
+      where === "header" ? options.marginTopPt : options.marginBottomPt;
+    const y =
+      where === "header"
+        ? options.pageHeightPt - band / 2 - size * 0.35
+        : band / 2 - size * 0.35;
+    const left = options.marginLeftPt;
+    const right = options.pageWidthPt - options.marginLeftPt;
+    for (const align of ["left", "center", "right"] as const) {
+      const template = deco[align];
+      if (!template) continue;
+      const text = fillTemplate(template, values);
+      if (!text) continue;
+      let width = 0;
+      try {
+        width = font.widthOfTextAtSize(text, size);
+      } catch {
+        width = text.length * size * 0.5;
+      }
+      const x =
+        align === "left"
+          ? left
+          : align === "right"
+            ? right - width
+            : (left + right - width) / 2;
+      drawRunText(page, fonts, { ...run, text }, x, y);
+    }
+  }
+}
+
+/** A header or footer line: text on the left, centre and/or right, with `{page}`-style tokens. */
+export type PageDecoration = {
+  left?: string;
+  center?: string;
+  right?: string;
+  fontSize: number;
+  color: { r: number; g: number; b: number };
+  fontFamily: string;
+};
+
+export type PdfMetadata = {
+  title?: string;
+  author?: string;
+  subject?: string;
+  keywords?: string[];
+  creator?: string;
+  language?: string;
+};
+
+/** Replaces `{page}`, `{pages}`, `{title}` and `{date}`; leaves anything else as written. */
+export function fillTemplate(
+  template: string,
+  values: Record<string, string>,
+): string {
+  return template.replace(/\{(page|pages|title|date)\}/g, (_, key: string) =>
+    values[key] ?? "",
+  );
+}
+
+function applyMetadata(pdfDoc: PDFDocument, meta: PdfMetadata | undefined) {
+  pdfDoc.setProducer("@kaisarsofi/html-to-pdf");
+  pdfDoc.setCreator(meta?.creator || "@kaisarsofi/html-to-pdf");
+  if (!meta) return;
+  if (meta.title) pdfDoc.setTitle(meta.title, { showInWindowTitleBar: true });
+  if (meta.author) pdfDoc.setAuthor(meta.author);
+  if (meta.subject) pdfDoc.setSubject(meta.subject);
+  if (meta.keywords?.length) pdfDoc.setKeywords(meta.keywords);
+  if (meta.language) pdfDoc.setLanguage(meta.language);
+}
+
+/** Writes a nested bookmark outline: each heading sits under the nearest earlier heading of a higher level. */
+function addOutline(
+  pdfDoc: PDFDocument,
+  entries: { level: number; text: string; dest: ReturnType<PDFDocument["context"]["obj"]> }[],
+): void {
+  type Node = {
+    entry: (typeof entries)[number] | null;
+    ref: PDFRef;
+    children: Node[];
+  };
+  const ctx = pdfDoc.context;
+  const root: Node = { entry: null, ref: ctx.nextRef(), children: [] };
+  const stack: Node[] = [root];
+  for (const entry of entries) {
+    while (
+      stack.length > 1 &&
+      stack[stack.length - 1]!.entry!.level >= entry.level
+    )
+      stack.pop();
+    const node: Node = { entry, ref: ctx.nextRef(), children: [] };
+    stack[stack.length - 1]!.children.push(node);
+    stack.push(node);
+  }
+  const count = (n: Node): number =>
+    n.children.reduce((sum, c) => sum + 1 + count(c), 0);
+  const write = (parent: Node) => {
+    parent.children.forEach((node, i) => {
+      const dict: Record<string, unknown> = {
+        Title: PDFHexString.fromText(
+          node.entry!.text.replace(/\s+/g, " ").trim().slice(0, 200),
+        ),
+        Parent: parent.ref,
+        Dest: node.entry!.dest,
+      };
+      if (i > 0) dict.Prev = parent.children[i - 1]!.ref;
+      if (i < parent.children.length - 1)
+        dict.Next = parent.children[i + 1]!.ref;
+      if (node.children.length) {
+        dict.First = node.children[0]!.ref;
+        dict.Last = node.children[node.children.length - 1]!.ref;
+        dict.Count = count(node);
+      }
+      ctx.assign(node.ref, ctx.obj(dict as never));
+      write(node);
+    });
+  };
+  write(root);
+  ctx.assign(
+    root.ref,
+    ctx.obj({
+      Type: "Outlines",
+      First: root.children[0]!.ref,
+      Last: root.children[root.children.length - 1]!.ref,
+      Count: count(root),
+    }),
+  );
+  pdfDoc.catalog.set(PDFName.of("Outlines"), root.ref);
 }

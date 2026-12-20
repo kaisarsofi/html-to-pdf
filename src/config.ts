@@ -42,6 +42,48 @@ export type PageConfig = {
   margin?: PageMargin;
   /** Colour behind each page. Default none (white). */
   background?: { r: number; g: number; b: number } | null;
+  /**
+   * A line of text in the top margin of every page. A string is centred; an object places text
+   * left, centre and/or right. Tokens: `{page}`, `{pages}`, `{title}`, `{date}`. Default none.
+   */
+  header?: PageText;
+  /** Like `header`, in the bottom margin. `'Page {page} of {pages}'` numbers the pages. Default none. */
+  footer?: PageText;
+  /**
+   * Repeat a table's `<thead>` at the top of every page the table continues on, as a printed
+   * table does. Default true.
+   */
+  repeatTableHeaders?: boolean;
+  /** Never end a page right after a heading: keep it with the first line that follows. Default true. */
+  keepHeadingsWithNext?: boolean;
+};
+
+/** Text for a page header or footer. */
+export type PageText =
+  | string
+  | {
+      left?: string;
+      center?: string;
+      right?: string;
+      /** In points. Default 9. */
+      fontSize?: number;
+      /** Default a mid grey. */
+      color?: { r: number; g: number; b: number };
+      /** A CSS font family: one of the document's own fonts, or a generic one. Default 'Helvetica, sans-serif'. */
+      fontFamily?: string;
+    };
+
+/** The PDF's document properties, shown by viewers and used by search and screen readers. */
+export type MetadataConfig = {
+  /** Default: the page's `<title>`. */
+  title?: string;
+  author?: string;
+  subject?: string;
+  keywords?: string[];
+  /** Default '@kaisarsofi/html-to-pdf'. */
+  creator?: string;
+  /** A BCP 47 tag such as 'en-GB'. Default: the page's `<html lang>`. */
+  language?: string;
 };
 
 export type RenderConfig = {
@@ -142,6 +184,13 @@ export type PdfConfig = {
   logWarnings?: boolean;
   /** What happens after `downloadPdf` saves the file. */
   download?: DownloadConfig;
+  /** Title, author and other document properties. */
+  metadata?: MetadataConfig;
+  /**
+   * A bookmark outline (the viewer's sidebar) built from the headings. `true` (default) uses
+   * `<h1>`-`<h3>`; a number sets the deepest level; `false` turns it off.
+   */
+  outline?: boolean | number;
 };
 
 export type PdfResult = {
@@ -157,6 +206,15 @@ export type ResolvedRender = Required<
   Omit<RenderConfig, "contentWidth" | "view" | "phoneBreakpoint" | "phoneWidth">
 > & { contentWidth: number | "auto" };
 
+export type ResolvedPageText = {
+  left?: string;
+  center?: string;
+  right?: string;
+  fontSize: number;
+  color: { r: number; g: number; b: number };
+  fontFamily: string;
+};
+
 export type ResolvedConfig = {
   layout: "preserve" | "flow";
   page: {
@@ -165,6 +223,10 @@ export type ResolvedConfig = {
     maxHeight: number | null;
     margin: { top: number; bottom: number; left: number };
     background: { r: number; g: number; b: number } | null;
+    header: ResolvedPageText | null;
+    footer: ResolvedPageText | null;
+    repeatTableHeaders: boolean;
+    keepHeadingsWithNext: boolean;
   };
   render: ResolvedRender | null;
   fonts: FontSource[] | "auto";
@@ -183,7 +245,31 @@ export type ResolvedConfig = {
   links: boolean;
   flow: { oversized: "scale" | "overflow"; minFill: number };
   logWarnings: boolean;
+  metadata: MetadataConfig;
+  /** deepest heading level in the outline; 0 for none */
+  outlineLevels: number;
 };
+
+const PAGE_TEXT_DEFAULTS = {
+  fontSize: 9,
+  color: { r: 0.42, g: 0.45, b: 0.5 },
+  fontFamily: "Helvetica, sans-serif",
+};
+
+function resolvePageText(text: PageText | undefined | null): ResolvedPageText | null {
+  if (!text) return null;
+  if (typeof text === "string") return { ...PAGE_TEXT_DEFAULTS, center: text };
+  const { fontSize, color, fontFamily, left, center, right } = text;
+  if (!left && !center && !right) return null;
+  return {
+    ...(left ? { left } : {}),
+    ...(center ? { center } : {}),
+    ...(right ? { right } : {}),
+    fontSize: fontSize && fontSize > 0 ? fontSize : PAGE_TEXT_DEFAULTS.fontSize,
+    color: color ?? PAGE_TEXT_DEFAULTS.color,
+    fontFamily: fontFamily || PAGE_TEXT_DEFAULTS.fontFamily,
+  };
+}
 
 const PHONE_DEFAULTS = { breakpoint: 767, width: 430 };
 
@@ -247,6 +333,10 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
           : null,
       margin,
       background: config.page?.background ?? null,
+      header: resolvePageText(config.page?.header),
+      footer: resolvePageText(config.page?.footer),
+      repeatTableHeaders: config.page?.repeatTableHeaders ?? true,
+      keepHeadingsWithNext: config.page?.keepHeadingsWithNext ?? true,
     },
     render: config.render === false ? null : resolveRender(config.render),
     fonts: config.fonts ?? "auto",
@@ -272,5 +362,12 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
       minFill: config.flow?.minFill ?? 0.4,
     },
     logWarnings: config.logWarnings ?? true,
+    metadata: config.metadata ?? {},
+    outlineLevels:
+      config.outline === false
+        ? 0
+        : typeof config.outline === "number"
+          ? Math.max(0, Math.min(6, Math.floor(config.outline)))
+          : 3,
   };
 }

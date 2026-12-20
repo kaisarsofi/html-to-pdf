@@ -37,16 +37,20 @@ import type { AvoidBand } from "./page-breaker.js";
 import { parseSvgPath } from "./svg-path.js";
 import {
   isScopePrim,
+  type Heading,
   type Layout,
   type Matrix,
   type Prim,
   type Rect,
+  type RepeatBand,
   type TextInfo,
   type VectorPrim,
   type VectorShape,
 } from "./layout-types.js";
 
 const PX_TO_PT = 72 / 96;
+/** `break-before` / `break-after` values that force a new page. */
+const PAGE_BREAK = /^(page|always|left|right|recto|verso)$/;
 
 type Win = Window & typeof globalThis;
 
@@ -111,7 +115,30 @@ export async function analyzeLayout(
 
   const prims: Prim[] = [];
   const avoid: AvoidBand[] = [];
+  const breaks: number[] = [];
+  const repeats: RepeatBand[] = [];
+  const anchors: Record<string, number> = {};
+  const headings: Heading[] = [];
   const notes: string[] = [];
+
+  // A heading (or anything with `break-after: avoid`) is kept with the first line of what follows
+  // it: the band from its top to the bottom of the next piece of content placed below it.
+  let keepFrom: { top: number; after: number } | null = null;
+  /** Records one indivisible piece of content (a word, an image, an icon). */
+  const placed = (top: number, bottom: number) => {
+    avoid.push({ top, bottom });
+    if (keepFrom && top >= keepFrom.after - 1) {
+      avoid.push({ top: keepFrom.top, bottom, keep: true });
+      keepFrom = null;
+    }
+  };
+
+  // Ids that links inside the root point to: those elements' positions are recorded as anchors.
+  const linkedIds = new Set<string>();
+  for (const a of Array.from(root.querySelectorAll("a[href^='#']"))) {
+    const id = decodeURIComponent((a.getAttribute("href") || "").slice(1));
+    if (id) linkedIds.add(id);
+  }
   const noted = new Set<string>();
   const noteOnce = (key: string, message: string) => {
     if (noted.has(key)) return;
@@ -220,7 +247,7 @@ export async function analyzeLayout(
           style: info,
           alpha,
         });
-        avoid.push({ top: box.y, bottom: box.y + box.h });
+        placed(box.y, box.y + box.h);
       }
     }
   }
@@ -567,7 +594,7 @@ export async function analyzeLayout(
       posX: pos.x,
       posY: pos.y,
     });
-    avoid.push({ top: box.y, bottom: box.y + box.h });
+    placed(box.y, box.y + box.h);
   }
 
   const SVG_SKIP = new Set([
@@ -829,7 +856,7 @@ export async function analyzeLayout(
     const vector = buildVector(el, box, alpha);
     if (vector) {
       prims.push(vector);
-      avoid.push({ top: box.y, bottom: box.y + box.h });
+      placed(box.y, box.y + box.h);
       return;
     }
 
@@ -864,7 +891,7 @@ export async function analyzeLayout(
         bytes: await canvasToPng(canvas),
         fit: "fill",
       });
-      avoid.push({ top: box.y, bottom: box.y + box.h });
+      placed(box.y, box.y + box.h);
     } catch (err) {
       noteOnce(
         "svg",
@@ -884,6 +911,22 @@ export async function analyzeLayout(
   ): void {
     if (!anchor || linkedEls.has(source)) return;
     const raw = anchor.getAttribute("href") || "";
+    if (raw.startsWith("#") && raw.length > 1) {
+      // A link to a place in the document: it jumps to that element's page.
+      const id = decodeURIComponent(raw.slice(1));
+      const target = doc.getElementById(id);
+      if (!target || !root.contains(target)) return;
+      linkedEls.add(source);
+      const rects =
+        source === anchor && source.tagName.toLowerCase() === "a"
+          ? Array.from(anchor.getClientRects())
+          : [source.getBoundingClientRect()];
+      for (const r of rects) {
+        if (r.width < 1 || r.height < 1) continue;
+        prims.push({ type: "link", ...rel(r), href: raw, dest: id, alpha });
+      }
+      return;
+    }
     if (!raw || raw.startsWith("#") || /^\s*javascript:/i.test(raw)) return;
     let href: string;
     try {
@@ -1047,6 +1090,42 @@ export async function analyzeLayout(
       avoid.push({ top: box.y, bottom: box.y + box.h });
     }
 
+    const pdfBreak = (el as HTMLElement).dataset?.pdfBreak;
+    const forcedBefore =
+      pdfBreak === "before" ||
+      PAGE_BREAK.test(css(style, "break-before")) ||
+      PAGE_BREAK.test(css(style, "page-break-before"));
+    const forcedAfter =
+      pdfBreak === "after" ||
+      PAGE_BREAK.test(css(style, "break-after")) ||
+      PAGE_BREAK.test(css(style, "page-break-after"));
+    if (forcedBefore && el !== root && box.h >= 0) breaks.push(box.y);
+
+    if (el.id && linkedIds.has(el.id)) anchors[el.id] ??= box.y;
+
+    const heading = /^h([1-6])$/.exec(tag);
+    if (heading && painted) {
+      const text = ((el as HTMLElement).innerText || el.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (text)
+        headings.push({ level: Number(heading[1]), text: text.slice(0, 200), y: box.y });
+    }
+
+    if (tag === "table" && painted) {
+      const head = (el as HTMLTableElement).tHead;
+      if (head && head.rows.length) {
+        const h = rel(head.getBoundingClientRect());
+        if (h.h > 0)
+          repeats.push({
+            top: box.y,
+            bottom: box.y + box.h,
+            headTop: h.y,
+            headBottom: h.y + h.h,
+          });
+      }
+    }
+
     const clips =
       painted &&
       el.childNodes.length > 0 &&
@@ -1060,6 +1139,18 @@ export async function analyzeLayout(
     }
 
     if (clips) prims.push({ type: "clip-end" });
+
+    // Keep a heading, a table header, or anything marked `break-after: avoid` with what follows.
+    if (
+      painted &&
+      (heading ||
+        tag === "thead" ||
+        /^avoid/.test(css(style, "break-after")) ||
+        css(style, "page-break-after") === "avoid")
+    ) {
+      keepFrom = { top: box.y, after: box.y + box.h };
+    }
+    if (forcedAfter && el !== root) breaks.push(box.y + box.h);
   }
 
   await visit(root, 1);
@@ -1071,6 +1162,10 @@ export async function analyzeLayout(
   return {
     prims,
     avoid,
+    breaks,
+    repeats,
+    anchors,
+    headings,
     width: rootRect.width,
     height: Math.max(
       rootRect.height,
