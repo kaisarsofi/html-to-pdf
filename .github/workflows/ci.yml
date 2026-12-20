@@ -64,3 +64,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm pack --dry-run
+
+  size:
+    runs-on: ubuntu-latest
+    name: size budget (gzipped, per entry point)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The font chunks are generated; the measure script needs them.
+      - run: npm run build
+      - run: npm run size
