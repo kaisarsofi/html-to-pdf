@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -121,7 +122,7 @@ export function PdfButton({
   children,
   disabled,
   ...rest
-}: PdfButtonProps) {
+}: PdfButtonProps): ReactElement {
   const [busy, setBusy] = useState(false);
   const onClick = async () => {
     const el =
