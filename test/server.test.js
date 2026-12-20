@@ -31,17 +31,7 @@ const style = {
   visible: true,
 };
 
-const text = (t, y) => ({
-  type: "text",
-  text: t,
-  x: 10,
-  y,
-  w: 200,
-  h: 18,
-  baseline: y + 13,
-  style,
-  alpha: 1,
-});
+const text = (t, y) => ({ type: "text", text: t, x: 10, y, w: 200, h: 18, s: 0 });
 
 /** A valid serialised layout: `lines` lines of text, 20px apart, and two images. */
 function layout(lines = 10, extra = {}) {
@@ -49,7 +39,7 @@ function layout(lines = 10, extra = {}) {
   const avoid = [];
   for (let i = 0; i < lines; i++) {
     prims.push(text(`Line ${i + 1}`, i * 20));
-    avoid.push({ top: i * 20, bottom: i * 20 + 18 });
+    avoid.push([i * 20, i * 20 + 18]);
   }
   prims.push(
     { type: "image", x: 300, y: 0, w: 40, h: 40, radii: null, alpha: 1, fit: "fill", ref: "i0" },
@@ -62,6 +52,8 @@ function layout(lines = 10, extra = {}) {
     width: 600,
     height: lines * 20,
     prims,
+    styles: [style],
+    shared: [],
     avoid,
     paragraphs: [],
     breaks: [],
@@ -126,6 +118,10 @@ test("validateLayout refuses what a server must not render", () => {
     ["stray scope end", layout(1, { prims: [{ type: "clip-end" }] })],
     ["non-finite", layout(1, { width: null })],
     ["huge text", layout(1, { prims: [{ ...text("x".repeat(20001), 0) }] })],
+    ["style out of range", layout(1, { prims: [{ ...text("x", 0), s: 7 }] })],
+    ["bad style", layout(1, { styles: [{ fontFamily: "x" }] })],
+    ["bad band", layout(1, { avoid: [[0, 1, 9]] })],
+    ["shared out of range", layout(1, { prims: [{ type: "rect", x: 0, y: 0, w: 1, h: 1, radii: null, color: 3, alpha: 1 }] })],
     ["huge page", layout(1, { config: { page: { size: { width: 1e9, height: 10 } } } })],
     ["bad header", layout(1, { config: { page: { header: { center: 5 } } } })],
   ];
@@ -170,9 +166,8 @@ test("fillTemplate fills the known tokens and leaves the rest", () => {
 
 test("a layout that asks for the bundled Inter gets it on the server", async () => {
   const base = layout(3);
-  base.prims = base.prims.map((p) =>
-    p.type === "text" ? { ...p, text: "Total ₹ 1,200", style: { ...style, fontFamily: "Inter, sans-serif" } } : p,
-  );
+  base.styles = [{ ...style, fontFamily: "Inter, sans-serif" }];
+  base.prims = base.prims.map((p) => (p.type === "text" ? { ...p, text: "Total ₹ 1,200" } : p));
   const result = await renderLayout({ ...base, bundledInter: true });
   assert.deepEqual(result.warnings, []);
   const doc = await PDFDocument.load(result.bytes, { updateMetadata: false });

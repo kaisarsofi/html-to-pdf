@@ -23,7 +23,9 @@ import {
   LAYOUT_FORMAT,
   LAYOUT_VERSION,
   serializeFonts,
-  serializeImages,
+  encodeBands,
+  encodePrims,
+  round,
   type LayoutConfig,
   type PdfLayout,
 } from "./core/wire.js";
@@ -207,7 +209,7 @@ export async function extractLayout(
       warnings,
     );
     const fallbackFonts = await serializeFonts(cfg.fallbackFonts, warnings);
-    const { prims: wirePrims, images } = serializeImages(prims);
+    const { prims: wirePrims, styles, shared, images } = encodePrims(prims);
 
     const layoutConfig: LayoutConfig = {};
     if (config.page) layoutConfig.page = config.page;
@@ -223,12 +225,14 @@ export async function extractLayout(
       width: m.layout.width,
       height: m.layout.height,
       prims: wirePrims,
-      avoid: m.layout.avoid,
-      paragraphs: m.layout.paragraphs ?? [],
-      breaks: m.layout.breaks ?? [],
-      repeats: m.layout.repeats ?? [],
-      anchors: m.layout.anchors ?? {},
-      headings: m.layout.headings ?? [],
+      styles,
+      shared,
+      avoid: encodeBands(m.layout.avoid),
+      paragraphs: round(m.layout.paragraphs ?? []) as number[][],
+      breaks: round(m.layout.breaks ?? []) as number[],
+      repeats: round(m.layout.repeats ?? []) as PdfLayout["repeats"],
+      anchors: round(m.layout.anchors ?? {}) as Record<string, number>,
+      headings: round(m.layout.headings ?? []) as PdfLayout["headings"],
       notes: m.layout.notes,
       warnings,
       ...(m.title ? { title: m.title } : {}),

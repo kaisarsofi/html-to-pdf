@@ -22,6 +22,9 @@ export {
   type LayoutConfig,
   type LayoutLimits,
   type SerializedFont,
+  type WirePrim,
+  type WireBand,
+  type WireTextPrim,
 } from "./core/wire.js";
 export { PAGE_SIZES } from "./config.js";
 export type {

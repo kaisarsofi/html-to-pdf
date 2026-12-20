@@ -13,6 +13,8 @@ import type {
   Layout,
   Prim,
   RepeatBand,
+  TextInfo,
+  TextPrim,
 } from "./layout-types.js";
 import type { AvoidBand } from "./page-breaker.js";
 
@@ -36,6 +38,21 @@ export type LayoutConfig = Pick<
 >;
 
 /**
+ * A word of text in a serialised layout. Its style is `styles[s]`, its baseline is `y + ascent` of
+ * that style, and its opacity is 1 unless `alpha` says otherwise.
+ */
+export type WireTextPrim = Omit<TextPrim, "style" | "baseline" | "alpha"> & {
+  s: number;
+  alpha?: number;
+};
+
+/** A drawing operation in a serialised layout. */
+export type WirePrim = Exclude<Prim, TextPrim> | WireTextPrim;
+
+/** A band a page break must not cut: [top, bottom], plus 1 for a card (soft) or 2 for keep-with-next. */
+export type WireBand = [number, number] | [number, number, 1 | 2];
+
+/**
  * A measured document, ready to be written as a PDF anywhere. Produced by `extractLayout()` in the
  * browser; `JSON.stringify` it to send it. Geometry is in CSS px from the top-left of the element.
  */
@@ -44,8 +61,15 @@ export type PdfLayout = {
   version: typeof LAYOUT_VERSION;
   width: number;
   height: number;
-  prims: Prim[];
-  avoid: AvoidBand[];
+  prims: WirePrim[];
+  /** the text styles words refer to */
+  styles: TextInfo[];
+  /**
+   * Values several prims share. A prim's `radii`, `sides` or `color` given as a number is an
+   * index into this list.
+   */
+  shared: unknown[];
+  avoid: WireBand[];
   /** each paragraph's lines, flattened [top0, bottom0, top1, bottom1, ...] */
   paragraphs: number[][];
   breaks: number[];
@@ -139,25 +163,91 @@ export async function serializeFonts(
   return out.filter((f): f is SerializedFont => f !== null);
 }
 
-/** Moves image bytes out of the prims into a keyed table (each distinct image once). */
-export function serializeImages(prims: Prim[]): {
-  prims: Prim[];
+/** Rounds every number to 0.001 (CSS px, colours, opacities), except transform matrices. */
+export function round(value: unknown, key = ""): unknown {
+  if (typeof value === "number") return Math.round(value * 1000) / 1000;
+  if (key === "matrix") return value;
+  if (Array.isArray(value)) return value.map((v) => round(v));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = round(v, k);
+    return out;
+  }
+  return value;
+}
+
+/**
+ * The prims as sent: each distinct image once in a keyed table, each distinct text style once in
+ * `styles`, numbers rounded, and nothing that can be worked out again on the other side.
+ */
+/** Prim fields whose (often repeated) values are sent once, in `shared`. */
+const SHARED_KEYS = ["radii", "sides", "color"] as const;
+
+export function encodePrims(prims: Prim[]): {
+  prims: WirePrim[];
+  styles: TextInfo[];
+  shared: unknown[];
   images: Record<string, string>;
 } {
-  const keys = new Map<Uint8Array, string>();
-  const images: Record<string, string> = {};
-  const out = prims.map((p) => {
-    if (p.type !== "image" || !p.bytes) return p;
-    let key = keys.get(p.bytes);
-    if (!key) {
-      key = `i${keys.size}`;
-      keys.set(p.bytes, key);
-      images[key] = bytesToBase64(p.bytes);
+  const shared: unknown[] = [];
+  const sharedIndex = new Map<string, number>();
+  const intern = (p: WirePrim): WirePrim => {
+    const out = p as Record<string, unknown>;
+    for (const key of SHARED_KEYS) {
+      const v = out[key];
+      if (!v || typeof v !== "object") continue;
+      const json = JSON.stringify(v);
+      let i = sharedIndex.get(json);
+      if (i === undefined) {
+        i = shared.length;
+        shared.push(v);
+        sharedIndex.set(json, i);
+      }
+      out[key] = i;
     }
-    const { bytes: _bytes, src: _src, ...rest } = p;
-    return { ...rest, ref: key };
+    return p;
+  };
+  const imageKeys = new Map<Uint8Array, string>();
+  const images: Record<string, string> = {};
+  const styleIndex = new Map<string, number>();
+  const styles: TextInfo[] = [];
+  const out = prims.map((p): WirePrim => {
+    if (p.type === "text") {
+      const style = round(p.style) as TextInfo;
+      const key = JSON.stringify(style);
+      let s = styleIndex.get(key);
+      if (s === undefined) {
+        s = styles.length;
+        styles.push(style);
+        styleIndex.set(key, s);
+      }
+      const { style: _style, baseline: _baseline, alpha, ...rest } = p;
+      return {
+        ...(round(rest) as Omit<WireTextPrim, "s" | "alpha">),
+        s,
+        ...(alpha < 0.999 ? { alpha: Math.round(alpha * 1000) / 1000 } : {}),
+      };
+    }
+    if (p.type === "image" && p.bytes) {
+      let key = imageKeys.get(p.bytes);
+      if (!key) {
+        key = `i${imageKeys.size}`;
+        imageKeys.set(p.bytes, key);
+        images[key] = bytesToBase64(p.bytes);
+      }
+      const { bytes: _bytes, src: _src, ...rest } = p;
+      return intern({ ...(round(rest) as typeof rest), ref: key });
+    }
+    return intern(round(p) as WirePrim);
   });
-  return { prims: out, images };
+  return { prims: out, styles, shared, images };
+}
+
+export function encodeBands(bands: AvoidBand[]): WireBand[] {
+  const r = (n: number) => Math.round(n * 1000) / 1000;
+  return bands.map((b) =>
+    b.soft ? [r(b.top), r(b.bottom), 1] : b.keep ? [r(b.top), r(b.bottom), 2] : [r(b.top), r(b.bottom)],
+  );
 }
 
 // ---- decode (anywhere) --------------------------------------------------------------------------
@@ -175,7 +265,20 @@ export function deserializeFonts(list: SerializedFont[]): FontSource[] {
 /** The layout the writer draws: image refs replaced by their decoded bytes (shared per image). */
 export function toLayout(wire: PdfLayout): Layout {
   const decoded = new Map<string, Uint8Array>();
-  const prims = wire.prims.map((p) => {
+  const prims = wire.prims.map((wp): Prim => {
+    let p = wp;
+    if (SHARED_KEYS.some((k) => typeof (p as Record<string, unknown>)[k] === "number")) {
+      const copy = { ...p } as Record<string, unknown>;
+      for (const k of SHARED_KEYS) {
+        if (typeof copy[k] === "number") copy[k] = wire.shared[copy[k] as number];
+      }
+      p = copy as unknown as WirePrim;
+    }
+    if (p.type === "text") {
+      const { s, alpha, ...rest } = p;
+      const style = wire.styles[s]!;
+      return { ...rest, style, baseline: p.y + style.ascent, alpha: alpha ?? 1 };
+    }
     if (p.type !== "image" || !p.ref) return p;
     let bytes = decoded.get(p.ref);
     if (!bytes) {
@@ -189,7 +292,11 @@ export function toLayout(wire: PdfLayout): Layout {
   });
   return {
     prims,
-    avoid: wire.avoid,
+    avoid: wire.avoid.map(([top, bottom, kind]) => ({
+      top,
+      bottom,
+      ...(kind === 1 ? { soft: true } : kind === 2 ? { keep: true } : {}),
+    })),
     paragraphs: wire.paragraphs,
     width: wire.width,
     height: wire.height,
@@ -315,8 +422,45 @@ export function validateLayout(
   if (prims.length > lim.maxPrims)
     fail(`${prims.length} prims, more than the limit of ${lim.maxPrims}`);
   const images = isObject(l.images) ? l.images : fail('"images" must be an object');
+  if (!Array.isArray(l.styles) || l.styles.length > 100000) fail('"styles" must be an array');
+  const styles = l.styles as unknown[];
+  styles.forEach((style, i) => {
+    if (
+      !isObject(style) ||
+      !finiteDeep(style, 3) ||
+      typeof style.fontFamily !== "string" ||
+      style.fontFamily.length > 1000 ||
+      !num(style.fontSizePt) ||
+      (style.fontSizePt as number) <= 0 ||
+      (style.fontSizePt as number) > 2000 ||
+      !num(style.ascent) ||
+      !num(style.letterSpacingPt) ||
+      !isObject(style.color) ||
+      !["r", "g", "b", "a"].every((c) => num((style.color as Record<string, unknown>)[c]))
+    )
+      fail(`style ${i} is not a valid text style`);
+  });
+  if (!Array.isArray(l.shared) || l.shared.length > lim.maxPrims)
+    fail('"shared" must be an array');
+  const shared = l.shared as unknown[];
+  shared.forEach((v, i) => {
+    if (!(isObject(v) || Array.isArray(v)) || !finiteDeep(v, 4))
+      fail(`shared value ${i} must be an object or array of finite numbers`);
+  });
   const scopes: string[] = [];
-  prims.forEach((p, i) => {
+  prims.forEach((p0, i) => {
+    let p = p0;
+    if (isObject(p0)) {
+      const copy: Record<string, unknown> = { ...p0 };
+      for (const k of SHARED_KEYS) {
+        if (typeof copy[k] !== "number") continue;
+        const idx = copy[k] as number;
+        if (!Number.isInteger(idx) || idx < 0 || idx >= shared.length)
+          fail(`prim ${i}: "${k}" must index "shared"`);
+        copy[k] = shared[idx];
+      }
+      p = copy;
+    }
     if (!isObject(p) || typeof p.type !== "string" || !PRIM_TYPES.has(p.type))
       fail(`prim ${i} has an unknown type`);
     const prim = p as Record<string, unknown> & { type: string };
@@ -333,18 +477,9 @@ export function validateLayout(
     if (prim.type === "text") {
       if (typeof prim.text !== "string" || prim.text.length > 10000)
         fail(`prim ${i}: "text" must be a string of at most 10000 characters`);
-      const style = prim.style;
-      if (
-        !isObject(style) ||
-        typeof style.fontFamily !== "string" ||
-        style.fontFamily.length > 1000 ||
-        !num(style.fontSizePt) ||
-        (style.fontSizePt as number) <= 0 ||
-        (style.fontSizePt as number) > 2000 ||
-        !isObject(style.color)
-      )
-        fail(`prim ${i}: text needs a valid "style"`);
-      if (!num(prim.baseline)) fail(`prim ${i}: text needs a numeric "baseline"`);
+      if (!Number.isInteger(prim.s) || (prim.s as number) < 0 || (prim.s as number) >= styles.length)
+        fail(`prim ${i}: text "s" must index "styles"`);
+      if (prim.alpha !== undefined && !num(prim.alpha)) fail(`prim ${i}: "alpha" must be a number`);
     } else if (prim.type === "image") {
       if ("bytes" in prim || "src" in prim)
         fail(`prim ${i}: a serialised image refers to its bytes with "ref"`);
@@ -422,7 +557,19 @@ export function validateLayout(
     if (!ok) fail(`"${key}" must be an array of numbers or bands`);
     return v as unknown[];
   };
-  if (bands("avoid").length > lim.maxPrims * 2) fail('"avoid" is too long');
+  const avoidList = l.avoid;
+  if (
+    !Array.isArray(avoidList) ||
+    avoidList.length > lim.maxPrims * 2 ||
+    !avoidList.every(
+      (b) =>
+        Array.isArray(b) &&
+        (b.length === 2 || (b.length === 3 && (b[2] === 1 || b[2] === 2))) &&
+        num(b[0]) &&
+        num(b[1]),
+    )
+  )
+    fail('"avoid" must be a list of [top, bottom] or [top, bottom, 1 | 2]');
   if (bands("breaks").length > 10000) fail('"breaks" is too long');
   const paragraphs = l.paragraphs;
   if (

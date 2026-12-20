@@ -63,6 +63,9 @@ export type {
   LayoutConfig,
   LayoutLimits,
   SerializedFont,
+  WirePrim,
+  WireBand,
+  WireTextPrim,
 } from "./core/wire.js";
 export {
   validateLayout,
