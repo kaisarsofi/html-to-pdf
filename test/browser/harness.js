@@ -175,3 +175,17 @@ export const allText = (pdf) => pdf.pages.map((p) => p.text).join('\n');
 export const EXAMPLES = fs
   .readdirSync(path.join(root, 'examples'))
   .filter((f) => f.endsWith('.html') && f !== 'index.html');
+
+/** The BaseFont names of every font in a PDF (subset prefixes and pdf-lib's suffixes kept). */
+export async function fontsOf(bytes) {
+  const { PDFDocument, PDFDict, PDFName } = await import('pdf-lib');
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const names = [];
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.get(PDFName.of('Type')) === PDFName.of('Font')) {
+      const base = obj.get(PDFName.of('BaseFont'));
+      if (base) names.push(base.decodeText ? base.decodeText() : String(base).replace(/^\//, ''));
+    }
+  }
+  return [...new Set(names)];
+}

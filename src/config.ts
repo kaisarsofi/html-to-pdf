@@ -178,8 +178,9 @@ export type PdfConfig = {
   /** Use the bundled Unicode font for characters nothing else can draw (covers the rupee sign). Default true. */
   bundledFallbackFont?: boolean;
   /**
-   * Use the bundled Inter (all weights, with ₹) when the page uses Inter but its own copy cannot be
-   * embedded (a variable WOFF2 from next/font or Google Fonts). Default true.
+   * Use the bundled Inter (all weights, with ₹) when the page's text is set in Inter but the page
+   * declares no `@font-face` for it that can be read (Inter installed on the computer, or loaded by
+   * a cross-origin stylesheet). Default true.
    */
   bundledInter?: boolean;
   /** Overrides the automatically loaded fontkit. */

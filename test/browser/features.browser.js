@@ -4,7 +4,7 @@
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { launch, openPage, runInPage, inspectPdf, allText, EXAMPLES } from './harness.js';
+import { launch, openPage, runInPage, inspectPdf, allText, fontsOf, EXAMPLES } from './harness.js';
 import { renderLayout } from '../../dist/server.js';
 
 let browser;
@@ -317,4 +317,29 @@ test('React: usePdf and <PdfButton> build PDFs; the button leaves itself out', a
   assert.doesNotMatch(pdf.pages[0].text, /\bSave\b/, 'the PdfButton is not in its own PDF');
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('button:1'));
   await page.context().close();
+});
+
+test('a variable WOFF2 font (Fontsource, Google Fonts, next/font) is embedded at each weight used', async () => {
+  const css = `@font-face { font-family: "InterVar"; font-weight: 100 900; font-style: normal;
+      src: url(/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2) format("woff2-variations"); }
+    #doc p { font-family: "InterVar", sans-serif; font-size: 32px; margin: 0 0 8px; }`;
+  const html = doc('<p id="w3" style="font-weight:300">Hamburgefonstiv</p><p id="w6" style="font-weight:600">Hamburgefonstiv</p><p id="w8" style="font-weight:800">Hamburgefonstiv</p>', { css });
+  const page = await openPage(browser, '/feature.html', { html });
+  const css3 = await page.evaluate(() => ['#w3', '#w6', '#w8'].map((s) => { const r = document.createRange(); r.selectNodeContents(document.querySelector(s)); return r.getBoundingClientRect().width; }));
+  const out = await runInPage(page, async (lib) => {
+    const warnings = [];
+    const r = await lib.generatePdf('#doc', { render: false, logWarnings: false, onWarning: (w) => warnings.push(String(w.message ?? w)) });
+    return { bytes: r.bytes, warnings: [...warnings, ...(r.warnings ?? []).map(String)] };
+  });
+  await page.context().close();
+  assert.deepEqual(out.warnings, []);
+  const fonts = await fontsOf(out.bytes);
+  assert.equal(fonts.filter((f) => /Inter/.test(f)).length, 3, `one embedded Inter per weight: ${fonts}`);
+  assert.ok(!fonts.some((f) => /Helvetica/.test(f)), `no standard-font stand-in: ${fonts}`);
+  // Each weight is as wide in the PDF as the browser drew it.
+  const pdf = await inspectPdf(out.bytes);
+  const widths = pdf.pages[0].items.map((it) => it.width);
+  const scale = widths[0] / css3[0];
+  widths.forEach((w, i) => assert.ok(Math.abs(w / scale - css3[i]) < css3[i] * 0.01, `weight ${i}: ${w / scale} vs ${css3[i]}`));
+  assert.ok(css3[2] > css3[0] * 1.05, 'the weights really differ');
 });

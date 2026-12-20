@@ -11,9 +11,9 @@
  *    nothing: no downloads, no embedded bytes.
  *
  * 2. **The page's own fonts.** `discoverWebFonts()` reads the `@font-face` rules
- *    the page already declared (static TTF, OTF and WOFF files) and embeds them,
- *    subsetted to the glyphs actually used. WOFF2 and variable fonts cannot be
- *    embedded; the caller is told once and can pass static files instead. A face whose
+ *    the page already declared (TTF, OTF, WOFF and WOFF2 files) and embeds them,
+ *    subsetted to the glyphs actually used. A variable font is embedded at each
+ *    weight the text uses (see fonts/fontkit-adapter.ts). A face whose
  *    `unicode-range` does not cover basic Latin (next/font splits Latin-ext and
  *    Cyrillic into their own files) is kept as that family's fallback, used for
  *    exactly the characters the main face lacks.
@@ -29,6 +29,7 @@
 
 import { PDFDocument, StandardFonts, type PDFFont } from "pdf-lib";
 import type { FontSource } from "./font-discovery.js";
+import { withVariation } from "../fonts/fontkit-adapter.js";
 
 export type { FontSource } from "./font-discovery.js";
 export {
@@ -55,6 +56,8 @@ type Entry = {
   min: number;
   max: number;
   italic: boolean;
+  /** one file for a range of weights (min < max): embedded once per weight used */
+  variable: boolean;
   /** true when the face declares a unicode-range that does not include basic Latin */
   extra: boolean;
 };
@@ -233,15 +236,6 @@ export function createFontRegistry(
   sources.forEach((src, i) => {
     const family = src.family.toLowerCase();
     const { min, max } = weightRange(src.weight);
-    if (min !== max) {
-      // One file for every weight. It cannot be embedded at the weight the page uses,
-      // so using it would draw every weight as the default one.
-      warnings.push(
-        `html-to-pdf: "${src.family}" is a variable font (weights ${min}-${max}), which cannot be embedded at a given weight, so a standard font is used for it. ` +
-          `Pass static files for each weight in the "fonts" option for exact text.`,
-      );
-      return;
-    }
     const italic = (src.style ?? "normal") === "italic";
     const extra =
       !!src.unicodeRange && !unicodeRangeCovers(src.unicodeRange, 0x41);
@@ -252,6 +246,7 @@ export function createFontRegistry(
       min,
       max,
       italic,
+      variable: min !== max,
       extra,
     });
     byFamily.set(family, list);
@@ -294,6 +289,35 @@ export function createFontRegistry(
     return best;
   };
 
+  /** The weight a face is embedded at for a run: the run's own, within a variable face's range. */
+  const weightFor = (entry: Entry, run: RunStyle): number =>
+    Math.max(entry.min, Math.min(entry.max, runWeight(run)));
+  /** A face's cache key for a run: a variable face has one embedded font per weight. */
+  const keyFor = (entry: Entry, run: RunStyle): string =>
+    entry.variable ? `${entry.key}|w${weightFor(entry, run)}` : entry.key;
+  const embedEntry = (entry: Entry, run: RunStyle) =>
+    embedCustom(
+      entry.src,
+      keyFor(entry, run),
+      entry.variable ? { wght: weightFor(entry, run) } : undefined,
+    );
+
+  // One download per font file, however many weights are embedded from it.
+  const bytesCache = new Map<FontSource, Promise<Uint8Array>>();
+  const bytesOf = (src: FontSource): Promise<Uint8Array> => {
+    let bytes = bytesCache.get(src);
+    if (!bytes) {
+      bytes = src.bytes
+        ? Promise.resolve(src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes))
+        : fetch(src.url!).then(async (r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return new Uint8Array(await r.arrayBuffer());
+          });
+      bytesCache.set(src, bytes);
+    }
+    return bytes;
+  };
+
   let fontkitReady: Promise<void> | null = null;
   const embedStandard = async (name: StandardFonts) => {
     if (!standardCache.has(name))
@@ -304,13 +328,13 @@ export function createFontRegistry(
   const embedCustom = async (
     src: FontSource,
     key: string,
+    variation?: Record<string, number>,
   ): Promise<PDFFont | null> => {
     if (customCache.has(key)) return customCache.get(key)!;
     try {
       if (ensureFontkit) await (fontkitReady ??= ensureFontkit());
-      const bytes =
-        src.bytes ??
-        new Uint8Array(await (await fetch(src.url!)).arrayBuffer());
+      const file = await bytesOf(src);
+      const bytes = variation ? withVariation(file, variation) : file;
       // `subset: true` keeps only the glyphs actually used: a few KB per face, not hundreds.
       // pdf-lib's subsetter can fail inside a background timer, which leaves this promise
       // pending forever; the timeout turns that into a warning instead of a hung export.
@@ -382,7 +406,7 @@ export function createFontRegistry(
   /** Synchronous: everything it can return was already embedded by prepareText(). */
   const resolve = (run: RunStyle): PDFFont => {
     const entry = pickEntry(run);
-    const custom = entry ? customCache.get(entry.key) : null;
+    const custom = entry ? customCache.get(keyFor(entry, run)) : null;
     if (custom) return custom;
     return standardCache.get(
       STANDARD[classifyFamily(run.fontFamily)][styleKey(run.bold, run.italic)],
@@ -403,7 +427,7 @@ export function createFontRegistry(
           distance(b, want, Boolean(run.italic)),
       );
     for (const e of extras) {
-      const font = customCache.get(e.key);
+      const font = customCache.get(keyFor(e, run));
       if (font && canDraw(font, codePoint)) return font;
     }
     const ordered = [...fallbackFaces].sort(
@@ -433,17 +457,20 @@ export function createFontRegistry(
     for (const { run } of items) {
       const entry = pickEntry(run);
       const key = entry
-        ? entry.key
+        ? keyFor(entry, run)
         : `std|${classifyFamily(run.fontFamily)}|${styleKey(run.bold, run.italic)}`;
       if (!mains.has(key)) mains.set(key, { run, entry });
     }
     for (const { run, entry } of mains.values()) {
-      if (entry) await embedCustom(entry.src, entry.key);
-      await embedStandard(
-        STANDARD[classifyFamily(run.fontFamily)][
-          styleKey(run.bold, run.italic)
-        ],
-      );
+      const custom = entry ? await embedEntry(entry, run) : null;
+      // The standard font only when it will draw: an unused one still costs objects in the PDF.
+      if (!custom) {
+        await embedStandard(
+          STANDARD[classifyFamily(run.fontFamily)][
+            styleKey(run.bold, run.italic)
+          ],
+        );
+      }
     }
 
     // Characters the main face lacks: embed the family's matching other-range faces.
@@ -456,7 +483,7 @@ export function createFontRegistry(
         const list = byFamily.get(primaryFamily(run.fontFamily)) ?? [];
         for (const e of list) {
           if (e.extra && unicodeRangeCovers(e.src.unicodeRange, cp))
-            await embedCustom(e.src, e.key);
+            await embedEntry(e, run);
         }
         if (!fallbackFor(run, cp)) stillMissing = true;
       }

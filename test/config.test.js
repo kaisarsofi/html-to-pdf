@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { resolveConfig, RENDER_DEFAULTS } from "../dist/config.js";
 import { unicodeRangeCovers } from "../dist/core/font-registry.js";
@@ -126,23 +127,41 @@ test("with the bundled fallback off, an undrawable character is reported, not th
   assert.equal(reg.fallbackFor(run, 0x20b9), null);
 });
 
-test("a variable font is skipped with a warning instead of being embedded at the wrong weight", async () => {
+test("a variable WOFF2 font is embedded once per weight, at that weight", async () => {
+  const bytes = new Uint8Array(
+    readFileSync("node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2"),
+  );
   const doc = await PDFDocument.create();
   const reg = createRegistry(doc, {
-    fonts: [
-      { family: "Inter", weight: "100 900", bytes: new Uint8Array([1, 2, 3]) },
-    ],
+    fonts: [{ family: "Inter", weight: "100 900", bytes }],
     bundledFallback: false,
   });
-  const run = {
-    fontFamily: "Inter, sans-serif",
-    fontWeight: "700",
-    bold: true,
-    italic: false,
-  };
+  const run = (w) => ({ fontFamily: "Inter, sans-serif", fontWeight: String(w), bold: w >= 600, italic: false });
+  await reg.prepareText([300, 400, 800].map((w) => ({ run: run(w), text: "Hamburgefonstiv Äé" })));
+  assert.deepEqual(reg.warnings, []);
+  const fonts = [300, 400, 800].map((w) => reg.resolve(run(w)));
+  assert.equal(new Set(fonts).size, 3, "one embedded font per weight");
+  const widths = fonts.map((f) => f.widthOfTextAtSize("Hamburgefonstiv", 20));
+  assert.ok(widths[0] < widths[1] && widths[1] < widths[2], `heavier is wider: ${widths}`);
+  assert.ok(reg.canDraw(fonts[2], 0xc4), "composite glyphs (Ä) are there");
+  // The subsets survive being written and read back.
+  const page = doc.addPage();
+  fonts.forEach((font, i) => page.drawText("Hamburgefonstiv Äé", { font, size: 20, x: 20, y: 700 - i * 30 }));
+  const saved = await doc.save();
+  assert.ok((await PDFDocument.load(saved)).getPageCount() === 1);
+});
+
+test("a static WOFF2 font is embedded", async () => {
+  const bytes = new Uint8Array(readFileSync("node_modules/@fontsource/inter/files/inter-latin-600-normal.woff2"));
+  const doc = await PDFDocument.create();
+  const reg = createRegistry(doc, { fonts: [{ family: "Inter", weight: 600, bytes }], bundledFallback: false });
+  const run = { fontFamily: "Inter", fontWeight: "600", bold: true, italic: false };
   await reg.prepareText([{ run, text: "Hello" }]);
-  assert.ok(reg.warnings.some((w) => w.includes("variable font")));
-  assert.ok(reg.canDraw(reg.resolve(run), 72), "a standard font drew it");
+  assert.deepEqual(reg.warnings, []);
+  const font = reg.resolve(run);
+  assert.match(font.name, /Inter/);
+  doc.addPage().drawText("Hello world", { font, size: 20, x: 20, y: 700 });
+  await doc.save();
 });
 
 test("a corrupt font file becomes a warning, never a thrown error or a hang", async () => {

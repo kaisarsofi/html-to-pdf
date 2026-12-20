@@ -68,18 +68,14 @@ export function fontsFor(cfg: ResolvedConfig, doc: Document): FontSource[] {
   return cfg.fonts === "auto" ? discoverWebFonts(doc) : cfg.fonts;
 }
 
-/** True when `fonts` has a static (embeddable) face of the family. */
+/** True when `fonts` has a face of the family to embed (any format, static or variable). */
 export function hasStaticFace(fonts: FontSource[], family: string): boolean {
-  return fonts.some(
-    (f) =>
-      f.family.toLowerCase() === family &&
-      !/\s/.test(String(f.weight ?? "").trim()),
-  );
+  return fonts.some((f) => f.family.toLowerCase() === family);
 }
 
 /**
- * With automatic fonts, tells the caller once if text on the page uses a font that
- * cannot be embedded (WOFF2 or variable), instead of silently substituting.
+ * With automatic fonts, tells the caller once if text on the page uses a font that is only
+ * available in a format that cannot be embedded (EOT, SVG fonts), instead of silently substituting.
  */
 export function unembeddableFontWarning(
   cfg: ResolvedConfig,
@@ -95,8 +91,8 @@ export function unembeddableFontWarning(
   );
   if (!blocked.length) return [];
   return [
-    `html-to-pdf: the page's font ${blocked.map((f) => `"${f}"`).join(", ")} is WOFF2 or a variable font, which cannot be embedded, so a standard font is used instead. ` +
-      `For exact text, pass static TTF or WOFF files in the "fonts" option (see the README, "Fonts").`,
+    `html-to-pdf: the page's font ${blocked.map((f) => `"${f}"`).join(", ")} is only available as EOT or SVG, which cannot be embedded, so a standard font is used instead. ` +
+      `For exact text, pass a TTF, OTF, WOFF or WOFF2 file in the "fonts" option (see the README, "Fonts").`,
   ];
 }
 

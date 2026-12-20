@@ -11,7 +11,7 @@ export type FontSource = {
   /** 400, 'bold', or a range like "100 900" for a variable font. */
   weight?: number | string;
   style?: "normal" | "italic" | string;
-  /** Where to fetch the font file (ttf, otf or woff; not woff2). */
+  /** Where to fetch the font file (TTF, OTF, WOFF or WOFF2). */
   url?: string;
   /** The font file itself, if already in hand. */
   bytes?: ArrayBuffer | Uint8Array;
@@ -58,10 +58,8 @@ export function discoverWebFonts(doc: Document = document): FontSource[] {
 }
 
 /**
- * TTF/OTF, then WOFF. WOFF2 is deliberately not matched: pdf-lib's font subsetter
- * cannot read it (it fails asynchronously, which would hang the export), and most
- * web fonts that are WOFF2-only (next/font, Google Fonts) are variable fonts too.
- * See `fontWarnings` for what a caller is told.
+ * The font file to embed from a `src` list: TTF or OTF, then WOFF, then WOFF2 (the order needs
+ * the least decoding). Variable fonts are fine: they are embedded at the weight the text uses.
  */
 function matchFontUrl(src: string): string | null {
   const candidates = [
@@ -70,6 +68,9 @@ function matchFontUrl(src: string): string | null {
   return (
     candidates.find((u) => /\.(ttf|otf)(\?|#|$)/i.test(u)) ??
     candidates.find((u) => /\.woff(\?|#|$)/i.test(u)) ??
+    candidates.find((u) => /\.woff2(\?|#|$)/i.test(u)) ??
+    // next/font and some CDNs serve fonts without an extension; the format() hint names them
+    candidates.find((u) => !/\.(eot|svg)(\?|#|$)/i.test(u) && !/^data:(?!font|application\/(x-)?font)/i.test(u)) ??
     null
   );
 }
