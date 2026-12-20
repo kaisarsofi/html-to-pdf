@@ -240,3 +240,27 @@ test('text inside a CSS transform is in the PDF exactly once', async () => {
   assert.equal(text.match(/Rotated sentence here/g)?.length, 1);
   assert.equal(text.match(/Shifted sentence here/g)?.length, 1);
 });
+
+// ---- widows and orphans ------------------------------------------------------------------------
+// The page holds about 1177px of an 800px-wide document; each paragraph line here is 24px.
+const lines = (n) =>
+  `<p style="margin:0;line-height:24px">${Array.from({ length: n }, (_, i) => `Line${i + 1} of the paragraph`).join('<br>')}</p>`;
+const pageOf = (pdf, text) => pdf.pages.findIndex((p) => p.items.some((it) => it.str.includes(text)));
+
+test('orphans: a paragraph never leaves just its first line at the foot of a page', async () => {
+  const html = doc(`<div style="height:1147px"></div>${lines(6)}`);
+  const { pdf } = await pdfOf(html);
+  assert.equal(pageOf(pdf, 'Line1 of'), 1, 'the first line moved to page 2 with the rest');
+  const off = await pdfOf(html, { page: { orphans: 1 } });
+  assert.equal(pageOf(off.pdf, 'Line1 of'), 0, 'with orphans: 1 it stays on page 1');
+});
+
+test('widows: a paragraph never carries just its last line to a new page', async () => {
+  const html = doc(`<div style="height:1050px"></div>${lines(6)}`);
+  const off = await pdfOf(html, { page: { widows: 1 } });
+  assert.equal(pageOf(off.pdf, 'Line5 of'), 0, 'setup: without the rule only line 6 moves');
+  assert.equal(pageOf(off.pdf, 'Line6 of'), 1);
+  const { pdf } = await pdfOf(html);
+  assert.equal(pageOf(pdf, 'Line5 of'), 1, 'line 5 moves too, so two lines start page 2');
+  assert.equal(pageOf(pdf, 'Line4 of'), 0);
+});

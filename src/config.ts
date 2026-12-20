@@ -56,6 +56,10 @@ export type PageConfig = {
   repeatTableHeaders?: boolean;
   /** Never end a page right after a heading: keep it with the first line that follows. Default true. */
   keepHeadingsWithNext?: boolean;
+  /** Fewest lines of a paragraph left at the foot of a page (CSS `orphans`). Default 2; 1 turns it off. */
+  orphans?: number;
+  /** Fewest lines of a paragraph carried to the top of the next page (CSS `widows`). Default 2; 1 turns it off. */
+  widows?: number;
 };
 
 /** Text for a page header or footer. */
@@ -227,6 +231,8 @@ export type ResolvedConfig = {
     footer: ResolvedPageText | null;
     repeatTableHeaders: boolean;
     keepHeadingsWithNext: boolean;
+    orphans: number;
+    widows: number;
   };
   render: ResolvedRender | null;
   fonts: FontSource[] | "auto";
@@ -249,6 +255,10 @@ export type ResolvedConfig = {
   /** deepest heading level in the outline; 0 for none */
   outlineLevels: number;
 };
+
+/** A widows/orphans setting: a whole number from 1 to 10, default 2. */
+const lineCount = (n: number | undefined) =>
+  typeof n === "number" && Number.isFinite(n) ? Math.max(1, Math.min(10, Math.floor(n))) : 2;
 
 const PAGE_TEXT_DEFAULTS = {
   fontSize: 9,
@@ -337,6 +347,8 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
       footer: resolvePageText(config.page?.footer),
       repeatTableHeaders: config.page?.repeatTableHeaders ?? true,
       keepHeadingsWithNext: config.page?.keepHeadingsWithNext ?? true,
+      orphans: lineCount(config.page?.orphans),
+      widows: lineCount(config.page?.widows),
     },
     render: config.render === false ? null : resolveRender(config.render),
     fonts: config.fonts ?? "auto",

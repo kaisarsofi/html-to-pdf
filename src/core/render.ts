@@ -11,7 +11,7 @@ import type { FontSource } from "./font-registry.js";
 import type { Layout } from "./layout-types.js";
 import type { ImageLoader } from "./image-embed.js";
 import { writeLayoutPdf } from "./layout-writer.js";
-import { planPages, type PagePlan } from "./page-breaker.js";
+import { planPages, type AvoidBand, type PagePlan } from "./page-breaker.js";
 
 const MAX_PAGE_PT = 14400; // PDF's practical page-size limit (200 in)
 const PX_TO_PT = 72 / 96;
@@ -49,9 +49,12 @@ export function planLayoutPages(
 ): PageGeometry {
   const { size, margin } = cfg.page;
   const warnings: string[] = [];
-  const avoid = cfg.page.keepHeadingsWithNext
-    ? layout.avoid
-    : layout.avoid.filter((a) => !a.keep);
+  const avoid = [
+    ...(cfg.page.keepHeadingsWithNext
+      ? layout.avoid
+      : layout.avoid.filter((a) => !a.keep)),
+    ...lineBands(layout.paragraphs ?? [], cfg.page.orphans, cfg.page.widows),
+  ];
   const repeats = cfg.page.repeatTableHeaders
     ? (layout.repeats ?? []).map((r, id) => ({
         from: r.headBottom,
@@ -115,6 +118,27 @@ export function planLayoutPages(
     }),
     warnings,
   };
+}
+
+/**
+ * Keep-together bands over a paragraph's first `orphans` and last `widows` lines, so a page never
+ * ends after fewer than `orphans` of its lines, nor starts with fewer than `widows`.
+ */
+export function lineBands(
+  paragraphs: number[][],
+  orphans: number,
+  widows: number,
+): AvoidBand[] {
+  const bands: AvoidBand[] = [];
+  for (const flat of paragraphs) {
+    const n = flat.length / 2;
+    if (n < 2) continue;
+    const top = (i: number) => flat[i * 2]!;
+    const bottom = (i: number) => flat[i * 2 + 1]!;
+    if (orphans > 1) bands.push({ top: top(0), bottom: bottom(Math.min(orphans, n) - 1) });
+    if (widows > 1) bands.push({ top: top(Math.max(0, n - widows)), bottom: bottom(n - 1) });
+  }
+  return bands;
 }
 
 export async function renderLayoutPdf(

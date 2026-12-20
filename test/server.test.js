@@ -63,6 +63,7 @@ function layout(lines = 10, extra = {}) {
     height: lines * 20,
     prims,
     avoid,
+    paragraphs: [],
     breaks: [],
     repeats: [],
     anchors: {},

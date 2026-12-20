@@ -133,6 +133,28 @@ export async function analyzeLayout(
     }
   };
 
+  // Words of each block of text, to find its lines (for widows and orphans).
+  const blockOf = new WeakMap<Element, Element>();
+  const blockWords = new Map<Element, number[]>();
+  const blockFor = (el: Element): Element => {
+    const hit = blockOf.get(el);
+    if (hit) return hit;
+    let block = el;
+    while (block !== root && block.parentElement) {
+      const display = win.getComputedStyle(block).display;
+      if (display !== "inline" && display !== "contents") break;
+      block = block.parentElement;
+    }
+    blockOf.set(el, block);
+    return block;
+  };
+  const wordOf = (el: Element, top: number, height: number) => {
+    const block = blockFor(el);
+    let list = blockWords.get(block);
+    if (!list) blockWords.set(block, (list = []));
+    list.push(top, top + height);
+  };
+
   // Ids that links inside the root point to: those elements' positions are recorded as anchors.
   const linkedIds = new Set<string>();
   for (const a of Array.from(root.querySelectorAll("a[href^='#']"))) {
@@ -248,6 +270,7 @@ export async function analyzeLayout(
           alpha,
         });
         placed(box.y, box.y + box.h);
+        wordOf(el, box.y, box.h);
       }
     }
   }
@@ -1159,9 +1182,27 @@ export async function analyzeLayout(
     (max, p) => (isScopePrim(p) ? max : Math.max(max, p.y + p.h)),
     0,
   );
+  // Each block's lines: words whose tops are within half a line of each other share a line.
+  const paragraphs: number[][] = [];
+  for (const words of blockWords.values()) {
+    if (words.length < 4) continue;
+    const boxes: [number, number][] = [];
+    for (let i = 0; i < words.length; i += 2) boxes.push([words[i]!, words[i + 1]!]);
+    boxes.sort((a, b) => a[0] - b[0]);
+    const lines: [number, number][] = [];
+    for (const [top, bottom] of boxes) {
+      const line = lines[lines.length - 1];
+      if (line && top < line[0] + (line[1] - line[0]) / 2) {
+        line[1] = Math.max(line[1], bottom);
+      } else lines.push([top, bottom]);
+    }
+    if (lines.length >= 2) paragraphs.push(lines.flat());
+  }
+
   return {
     prims,
     avoid,
+    paragraphs,
     breaks,
     repeats,
     anchors,

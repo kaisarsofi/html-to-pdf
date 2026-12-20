@@ -214,6 +214,7 @@ export async function extractLayout(
       height: m.layout.height,
       prims: wirePrims,
       avoid: m.layout.avoid,
+      paragraphs: m.layout.paragraphs ?? [],
       breaks: m.layout.breaks ?? [],
       repeats: m.layout.repeats ?? [],
       anchors: m.layout.anchors ?? {},

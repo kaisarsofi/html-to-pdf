@@ -46,6 +46,8 @@ export type PdfLayout = {
   height: number;
   prims: Prim[];
   avoid: AvoidBand[];
+  /** each paragraph's lines, flattened [top0, bottom0, top1, bottom1, ...] */
+  paragraphs: number[][];
   breaks: number[];
   repeats: RepeatBand[];
   anchors: Record<string, number>;
@@ -188,6 +190,7 @@ export function toLayout(wire: PdfLayout): Layout {
   return {
     prims,
     avoid: wire.avoid,
+    paragraphs: wire.paragraphs,
     width: wire.width,
     height: wire.height,
     notes: wire.notes,
@@ -421,6 +424,13 @@ export function validateLayout(
   };
   if (bands("avoid").length > lim.maxPrims * 2) fail('"avoid" is too long');
   if (bands("breaks").length > 10000) fail('"breaks" is too long');
+  const paragraphs = l.paragraphs;
+  if (
+    !Array.isArray(paragraphs) ||
+    paragraphs.length > lim.maxPrims ||
+    !paragraphs.every((p) => Array.isArray(p) && p.length % 2 === 0 && p.length <= 20000 && p.every(num))
+  )
+    fail('"paragraphs" must be an array of [top, bottom, ...] line lists');
   if (bands("repeats").length > 10000) fail('"repeats" is too long');
   const headings = bands("headings");
   if (headings.length > 10000) fail('"headings" is too long');

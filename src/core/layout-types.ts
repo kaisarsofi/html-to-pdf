@@ -217,6 +217,11 @@ export type Layout = {
   height: number;
   /** Effects the page uses that are not drawn (inset shadows, filters...). Informational, not errors. */
   notes: string[];
+  /**
+   * The lines of each paragraph of two or more lines, flattened: [top0, bottom0, top1, bottom1, ...].
+   * Used to keep widows and orphans (lone first or last lines) off page edges.
+   */
+  paragraphs?: number[][];
   /** Positions where a new page must start (`break-before: page`, `break-after: page`). */
   breaks?: number[];
   /** Tables whose header repeats on each page they continue on. */
