@@ -194,3 +194,21 @@ test("a layout built to make the page planner spin fails fast", async () => {
   await assert.rejects(renderLayout(hostile), /more than 1000 pages/);
   assert.ok(Date.now() - started < 2000, "rejected quickly");
 });
+
+test("@page size values parse the way CSS defines them", async () => {
+  const { parsePageSize, lengthToPt } = await import("../dist/core/page-rule.js");
+  const near = (a, b) => Math.abs(a - b) < 0.05;
+  const a4 = parsePageSize("A4");
+  assert.ok(near(a4.width, 595.28) && near(a4.height, 841.89));
+  const land = parsePageSize("a4 landscape");
+  assert.ok(near(land.width, 841.89) && near(land.height, 595.28));
+  assert.deepEqual(parsePageSize("letter"), { width: 612, height: 792 });
+  const mm = parsePageSize("210mm 297mm");
+  assert.ok(near(mm.width, 595.28) && near(mm.height, 841.89));
+  assert.deepEqual(parsePageSize("8in"), { width: 576, height: 576 });
+  assert.equal(parsePageSize("auto"), null);
+  assert.equal(parsePageSize("banana"), null);
+  assert.ok(near(lengthToPt("15mm"), 42.52));
+  assert.equal(lengthToPt("0"), 0);
+  assert.equal(lengthToPt("10%"), null);
+});

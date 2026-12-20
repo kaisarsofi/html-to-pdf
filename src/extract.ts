@@ -16,6 +16,7 @@ import {
 } from "./core/font-discovery.js";
 import { IMAGE_DEFAULTS, resolveImageSources } from "./core/image-embed.js";
 import { analyzeLayout } from "./core/layout-extractor.js";
+import { readPageRule, withPageRule } from "./core/page-rule.js";
 import { fitImage } from "./core/layout-math.js";
 import type { ImagePrim, Layout } from "./core/layout-types.js";
 import {
@@ -30,6 +31,14 @@ import {
   createDesktopRender,
   type DesktopRender,
 } from "./render/desktop-frame.js";
+
+/** The config with page size and margins the caller left unset taken from CSS `@page`. */
+export function withCssPage(config: PdfConfig, doc: Document): PdfConfig {
+  if (config.page?.cssPageRule === false || config.page?.mode === "continuous")
+    return config;
+  const page = withPageRule(config.page, readPageRule(doc));
+  return page === config.page ? config : { ...config, page: page! };
+}
 
 export function resolveSource(source: Element | string): Element {
   if (typeof source !== "string") {
@@ -152,9 +161,10 @@ export async function extractLayout(
       "html-to-pdf: extractLayout supports the default 'preserve' layout only.",
     );
   }
-  const cfg = resolveConfig(config);
   const element = resolveSource(source);
   const doc = element.ownerDocument;
+  config = withCssPage(config, doc);
+  const cfg = resolveConfig(config);
 
   let render: DesktopRender | null = null;
   try {

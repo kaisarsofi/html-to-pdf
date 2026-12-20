@@ -56,6 +56,11 @@ export type PageConfig = {
   repeatTableHeaders?: boolean;
   /** Never end a page right after a heading: keep it with the first line that follows. Default true. */
   keepHeadingsWithNext?: boolean;
+  /**
+   * Take `size` and `margin`, when not given here, from the page's CSS `@page` rule (the one a print
+   * stylesheet sets up for `window.print()`). Default true.
+   */
+  cssPageRule?: boolean;
   /** Fewest lines of a paragraph left at the foot of a page (CSS `orphans`). Default 2; 1 turns it off. */
   orphans?: number;
   /** Fewest lines of a paragraph carried to the top of the next page (CSS `widows`). Default 2; 1 turns it off. */

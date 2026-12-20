@@ -264,3 +264,17 @@ test('widows: a paragraph never carries just its last line to a new page', async
   assert.equal(pageOf(pdf, 'Line5 of'), 1, 'line 5 moves too, so two lines start page 2');
   assert.equal(pageOf(pdf, 'Line4 of'), 0);
 });
+
+test('@page size and margin are used when the config does not set them', async () => {
+  const css = '@media print { @page { size: A4 landscape; margin: 20mm; } }';
+  const html = doc(`<p>Landscape body</p>`, { css });
+  const { pdf } = await pdfOf(html, { page: { footer: 'F' } });
+  assert.ok(Math.abs(pdf.pages[0].width - 841.89) < 0.1, `landscape width, got ${pdf.pages[0].width}`);
+  const body = pdf.pages[0].items.find((it) => it.str === 'Landscape body');
+  assert.ok(Math.abs(body.x - 56.69) < 1, `20mm left margin, got x=${body.x}`);
+
+  const explicit = await pdfOf(html, { page: { size: 'LETTER' } });
+  assert.equal(Math.round(explicit.pdf.pages[0].width), 612, 'config wins over @page');
+  const off = await pdfOf(html, { page: { cssPageRule: false } });
+  assert.ok(Math.abs(off.pdf.pages[0].width - 595.28) < 0.1, 'cssPageRule: false ignores it');
+});

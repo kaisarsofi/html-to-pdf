@@ -20,6 +20,7 @@ import {
   measure,
   resolveSource,
   unembeddableFontWarning,
+  withCssPage,
 } from "./extract.js";
 import { writePdf } from "./core/pdf-writer.js";
 import { resolveAfterDownload } from "./download/after-download.js";
@@ -172,9 +173,9 @@ export async function generatePdf(
   source: Element | string,
   config: PdfConfig = {},
 ): Promise<PdfResult> {
-  const cfg = resolveConfig(config);
   const element = resolveSource(source);
   const doc = element.ownerDocument;
+  const cfg = resolveConfig(withCssPage(config, doc));
 
   let render: DesktopRender | null = null;
   try {
