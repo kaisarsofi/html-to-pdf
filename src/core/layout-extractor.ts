@@ -45,6 +45,7 @@ import {
   type Layout,
   type Matrix,
   type Prim,
+  type TextPrim,
   type Rect,
   type RepeatBand,
   type TextInfo,
@@ -347,6 +348,30 @@ export async function analyzeLayout(
       prims.splice(i + 1, 0, { ...p, text: "\u2026", x: Math.min(p.x + p.w, clip.x + clip.w - w), w, raster: undefined });
       return;
     }
+  }
+
+  function clampEllipsis(el: Element, clip: Rect, from: number): void {
+    const words: number[] = [];
+    for (let i = from; i < prims.length; i++) if (prims[i]!.type === "text") words.push(i);
+    if (!words.length) return;
+    const last = prims[words[words.length - 1]!] as TextPrim;
+    // Only when something was cut off: the text ran past the bottom of the box.
+    const range = doc.createRange();
+    range.selectNodeContents(el);
+    const all = rel(range.getBoundingClientRect());
+    if (all.y + all.h <= clip.y + clip.h + 1) return;
+    const ell = measureIn(win.getComputedStyle(el), "\u2026")?.width ?? last.h * 0.6;
+    const lineTop = last.y;
+    let k = words.length - 1;
+    while (k > 0) {
+      const p = prims[words[k]!] as TextPrim;
+      if (Math.abs(p.y - lineTop) > p.h / 2) break;
+      if (p.x + p.w + ell <= clip.x + clip.w + 0.5) break;
+      prims.splice(words[k]!, 1);
+      k--;
+    }
+    const keep = prims[words[k]!] as TextPrim;
+    prims.splice(words[k]! + 1, 0, { ...keep, text: "\u2026", x: keep.x + keep.w, w: ell, raster: undefined });
   }
 
   /** The longest start of a word that, followed by "…", ends before `edge`. */
@@ -1869,6 +1894,9 @@ export async function analyzeLayout(
       });
     }
 
+    const firstChildPrim = prims.length;
+    const clamped =
+      clips && /^\d+$/.test(String((style as unknown as { webkitLineClamp?: string }).webkitLineClamp ?? ""));
     // A closed <details> shows only its <summary>.
     const closedDetails = tag === "details" && !(el as HTMLDetailsElement).open;
     const summary = closedDetails ? el.querySelector(":scope > summary") : null;
@@ -1879,6 +1907,8 @@ export async function analyzeLayout(
         else if (child.nodeType === 3 && (child.textContent ?? "").trim())
           emitText(child as Text, el, alpha);
       }
+      // -webkit-line-clamp: the last line shown ends in "…", dropping words that leave it no room.
+      if (clamped) clampEllipsis(el, clipStack[clipStack.length - 1]!, firstChildPrim);
     } finally {
       if (clips) clipStack.pop();
     }

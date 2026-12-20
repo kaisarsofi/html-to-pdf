@@ -62,7 +62,7 @@ All notable changes to this project are documented here. The format follows
 - `text-decoration: line-through` and `overline`, decoration colour and thickness, and
   decorations inherited from an ancestor (an underlined link's bold text); `-webkit-text-stroke`;
   gradient text (`background-clip: text`).
-- `text-overflow: ellipsis` draws the ellipsis.
+- `text-overflow: ellipsis` and `-webkit-line-clamp` draw the ellipsis where Chrome does.
 - An element hidden on screen with `display: none` (a print template) still makes a PDF.
 - `render.expandScrollAreas` (default on): a box that scrolls vertically prints in full, and
   content wider than its scrolling box (a wide table) is shrunk to fit instead of cut off.

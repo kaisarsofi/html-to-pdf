@@ -553,3 +553,12 @@ test('an animated WebGL canvas (no preserveDrawingBuffer) is copied', async () =
   if (colour === 'no-webgl') return; // headless without a GPU path
   assert.equal(colour, '0,0,255,255');
 });
+
+test('-webkit-line-clamp ends the last line shown in an ellipsis and drops the rest', async () => {
+  const words = Array.from({ length: 30 }, () => 'clamp alpha').join(' ');
+  const html = doc(`<div style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;width:300px">${words} CLAMPHIDDEN</div>`);
+  const { pdf } = await renderedPdf(html);
+  const text = allText(pdf);
+  assert.match(text, /…/);
+  assert.doesNotMatch(text, /CLAMPHIDDEN/);
+});
