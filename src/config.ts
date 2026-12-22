@@ -6,6 +6,7 @@
  * layout of the element across A4 pages.
  */
 
+import type { EncryptOptions } from "./core/encrypt.js";
 import type { FontSource } from "./core/font-registry.js";
 import type { ImageLoader } from "./core/image-embed.js";
 import { IMAGE_DEFAULTS } from "./core/image-embed.js";
@@ -50,6 +51,11 @@ export type PageConfig = {
   /** Like `header`, in the bottom margin. `'Page {page} of {pages}'` numbers the pages. Default none. */
   footer?: PageText;
   /**
+   * Text across the middle of every page, under nothing and over everything ('DRAFT', 'PAID',
+   * 'Confidential'). Same `{page}` / `{pages}` / `{title}` / `{date}` tokens as headers. Default none.
+   */
+  watermark?: Watermark;
+  /**
    * Repeat a table's `<thead>` at the top of every page the table continues on, as a printed
    * table does. Default true.
    */
@@ -66,6 +72,45 @@ export type PageConfig = {
   /** Fewest lines of a paragraph carried to the top of the next page (CSS `widows`). Default 2; 1 turns it off. */
   widows?: number;
 };
+
+export type Watermark =
+  | string
+  | {
+      text: string;
+      /** In points. Default 72. */
+      fontSize?: number;
+      /** Default a light grey. */
+      color?: { r: number; g: number; b: number };
+      /** 0..1. Default 0.15. */
+      opacity?: number;
+      /** Degrees, counter-clockwise. Default 45. */
+      angle?: number;
+      /** Default 'Helvetica, sans-serif'. */
+      fontFamily?: string;
+    };
+
+export type ResolvedWatermark = {
+  text: string;
+  fontSize: number;
+  color: { r: number; g: number; b: number };
+  opacity: number;
+  angle: number;
+  fontFamily: string;
+};
+
+function resolveWatermark(w: Watermark | undefined | null): ResolvedWatermark | null {
+  if (!w) return null;
+  const o = typeof w === "string" ? { text: w } : w;
+  if (!o.text) return null;
+  return {
+    text: o.text,
+    fontSize: o.fontSize && o.fontSize > 0 ? o.fontSize : 72,
+    color: o.color ?? { r: 0.5, g: 0.5, b: 0.5 },
+    opacity: o.opacity === undefined ? 0.15 : Math.min(1, Math.max(0, o.opacity)),
+    angle: o.angle ?? 45,
+    fontFamily: o.fontFamily || "Helvetica, sans-serif",
+  };
+}
 
 /** Text for a page header or footer. */
 export type PageText =
@@ -119,6 +164,12 @@ export type RenderConfig = {
   maxContentWidth?: number;
   /** 'light' (default) forces the light theme; 'dark' forces dark; 'auto' keeps the page's current theme. */
   theme?: "light" | "dark" | "auto";
+  /**
+   * Which of the page's CSS applies. 'screen' (default): the PDF looks like the page on screen.
+   * 'print': its print stylesheet applies instead (`@media print` rules), as when the browser
+   * prints, so a page already styled for printing comes out the same.
+   */
+  media?: "screen" | "print";
   /** Elements matching this selector are removed from the PDF. Default '[data-pdf-hide]'. */
   hide?: string;
   /** Elements matching this selector (and their contents) are skipped. Default '[data-pdf-skip]'. */
@@ -187,6 +238,18 @@ export type PdfConfig = {
    * set in the computer's own fonts) is drawn by the browser as a high-resolution picture, with its
    * text attached so it can still be copied and searched. False draws "?" instead. Default true.
    */
+  /**
+   * Password protection, AES-256: `{ userPassword: 'to open', ownerPassword: 'to change',
+   * permissions: { print: true, copy: false } }`. Default none.
+   */
+  protect?: EncryptOptions;
+  /**
+   * A tagged (accessible) PDF: headings, paragraphs, lists, tables and images with alt text are
+   * marked for screen readers and reflowing viewers, and backgrounds, borders, headers, footers and
+   * watermarks as decoration they skip (what PDF/UA and WCAG ask for). Default false: it makes the
+   * file about a fifth larger.
+   */
+  tagged?: boolean;
   rasterFallback?: boolean;
   /**
    * Use the bundled Inter (all weights, with ₹) when the page's text is set in Inter but the page
@@ -245,6 +308,7 @@ export type ResolvedConfig = {
     margin: { top: number; bottom: number; left: number };
     background: { r: number; g: number; b: number } | null;
     header: ResolvedPageText | null;
+    watermark: ResolvedWatermark | null;
     footer: ResolvedPageText | null;
     repeatTableHeaders: boolean;
     keepHeadingsWithNext: boolean;
@@ -256,6 +320,8 @@ export type ResolvedConfig = {
   fallbackFonts: FontSource[];
   bundledFallbackFont: boolean;
   rasterFallback: boolean;
+  tagged: boolean;
+  protect: EncryptOptions | null;
   bundledInter: boolean;
   fontkit: unknown;
   images: {
@@ -328,6 +394,7 @@ export const RENDER_DEFAULTS: ResolvedRender = {
   minContentWidth: 900,
   maxContentWidth: 1200,
   theme: "light",
+  media: "screen",
   hide: "[data-pdf-hide]",
   skip: "[data-pdf-skip]",
   expandScrollAreas: true,
@@ -363,6 +430,7 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
       margin,
       background: config.page?.background ?? null,
       header: resolvePageText(config.page?.header),
+      watermark: resolveWatermark(config.page?.watermark),
       footer: resolvePageText(config.page?.footer),
       repeatTableHeaders: config.page?.repeatTableHeaders ?? true,
       keepHeadingsWithNext: config.page?.keepHeadingsWithNext ?? true,
@@ -374,6 +442,8 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
     fallbackFonts: config.fallbackFonts ?? [],
     bundledFallbackFont: config.bundledFallbackFont ?? true,
     rasterFallback: config.rasterFallback ?? true,
+    tagged: config.tagged ?? false,
+    protect: config.protect ?? null,
     bundledInter: config.bundledInter ?? true,
     fontkit: config.fontkit,
     images: {

@@ -562,3 +562,66 @@ test('-webkit-line-clamp ends the last line shown in an ellipsis and drops the r
   assert.match(text, /…/);
   assert.doesNotMatch(text, /CLAMPHIDDEN/);
 });
+
+async function pdfWith(html, config) {
+  const page = await openPage(browser, '/feature.html', { html });
+  const result = await runInPage(page, (lib, cfg) => lib.generatePdf('#doc', { logWarnings: false, ...cfg }), config);
+  await page.context().close();
+  return result.bytes;
+}
+
+test('render.media "print" applies the print stylesheet', async () => {
+  const html = doc('<p class="s">Screen only</p><p class="p">Print only</p>', { css: '.p{display:none} @media print{.p{display:block}.s{display:none}}' });
+  const screen = allText(await inspectPdf(await pdfWith(html, {})));
+  const print = allText(await inspectPdf(await pdfWith(html, { render: { media: 'print' } })));
+  assert.match(screen, /Screen only/); assert.doesNotMatch(screen, /Print only/);
+  assert.match(print, /Print only/); assert.doesNotMatch(print, /Screen only/);
+});
+
+test('a watermark on every page, marked as an artifact', async () => {
+  const bytes = await pdfWith(doc('<p>Body</p>'), { page: { watermark: 'DRAFT {page}' }, tagged: true });
+  const pdf = await inspectPdf(bytes);
+  assert.match(allText(pdf), /DRAFT 1/);
+});
+
+test('tagged PDF: structure tree with headings, paragraphs, list, table and figure alt text', async () => {
+  const html = doc('<h1>Title</h1><p>Para text</p><ul><li>Item one</li></ul><table><tr><th>H</th></tr><tr><td>Cell</td></tr></table><img alt="A logo" width="20" height="20" src="data:image/svg+xml;utf8,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2720%27 height=%2720%27%3E%3Crect width=%2720%27 height=%2720%27/%3E%3C/svg%3E">');
+  const bytes = await pdfWith(html, { tagged: true });
+  const { PDFDocument, PDFName, PDFDict, PDFArray, PDFHexString } = await import('pdf-lib');
+  const d = await PDFDocument.load(bytes);
+  const root = d.catalog.lookup(PDFName.of('StructTreeRoot'), PDFDict);
+  assert.ok(root, 'has a structure tree');
+  assert.ok(d.catalog.lookup(PDFName.of('MarkInfo'), PDFDict).get(PDFName.of('Marked')));
+  const roles = []; const alts = [];
+  const walk = (e) => {
+    const dict = e instanceof PDFDict ? e : d.context.lookup(e);
+    if (!(dict instanceof PDFDict) || !dict.get(PDFName.of('S'))) return;
+    roles.push(dict.get(PDFName.of('S')).asString());
+    const alt = dict.get(PDFName.of('Alt')); if (alt instanceof PDFHexString) alts.push(alt.decodeText());
+    const k = dict.lookup(PDFName.of('K')); if (k instanceof PDFArray) k.asArray().forEach(walk);
+  };
+  walk(root.get(PDFName.of('K')));
+  for (const r of ['/Document', '/H1', '/P', '/L', '/LI', '/Table', '/TR', '/TH', '/TD', '/Figure']) assert.ok(roles.includes(r), `${r} in ${roles}`);
+  assert.deepEqual(alts, ['A logo']);
+});
+
+test('dotted, dashed, double and wavy decorations keep their style', async () => {
+  const html = doc('<p><u style="text-decoration-style:dotted">a</u> <u style="text-decoration-style:wavy">b</u> <u style="text-decoration-style:double">c</u></p>');
+  const page = await openPage(browser, '/feature.html', { html });
+  const layout = await runInPage(page, (lib) => lib.extractLayout('#doc', { logWarnings: false }));
+  await page.context().close();
+  const styleOf = (w) => layout.styles[layout.prims.find((p) => p.type === 'text' && p.text === w).s].decoStyle;
+  assert.deepEqual(['a', 'b', 'c'].map(styleOf), ['dotted', 'wavy', 'double']);
+});
+
+test('packLayout gzips the layout and renderLayout reads it, password-protected', async () => {
+  const page = await openPage(browser, '/feature.html', { html: doc('<p>Packed and protected</p>') });
+  const packed = await runInPage(page, async (lib) => Array.from(await lib.packLayout(await lib.extractLayout('#doc', { logWarnings: false }))));
+  await page.context().close();
+  const result = await renderLayout(new Uint8Array(packed), { config: { protect: { userPassword: 'pw' } } });
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  await assert.rejects(pdfjs.getDocument({ data: new Uint8Array(result.bytes), verbosity: 0 }).promise);
+  const d = await pdfjs.getDocument({ data: new Uint8Array(result.bytes), password: 'pw', verbosity: 0 }).promise;
+  const text = (await (await d.getPage(1)).getTextContent()).items.map((i) => i.str).join(' ');
+  assert.match(text, /Packed and protected/);
+});

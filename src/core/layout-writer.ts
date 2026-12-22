@@ -48,6 +48,7 @@ import {
   type PDFRef,
 } from "pdf-lib";
 import type { Rgba } from "./color.js";
+import type { ResolvedWatermark } from "../config.js";
 import type { FontSetup } from "../fonts/runtime.js";
 import { createRegistry } from "../fonts/runtime.js";
 import {
@@ -70,6 +71,9 @@ import {
 import type { Layout, Prim, RepeatBand } from "./layout-types.js";
 import { drawRunText } from "./text-draw.js";
 import { createHiddenText } from "./hidden-text.js";
+import { nativeDeflate, useDeflate } from "./deflate.js";
+import { artifactEnd, artifactStart, createTagger } from "./tagging.js";
+import { encryptDocument, type EncryptOptions } from "./encrypt.js";
 
 const PX_TO_PT = 72 / 96;
 const KAPPA = 0.5522847498;
@@ -92,6 +96,11 @@ export type LayoutWriteOptions = FontSetup & {
   pageRepeats?: (number | null)[];
   header?: PageDecoration | null;
   footer?: PageDecoration | null;
+  watermark?: ResolvedWatermark | null;
+  /** Password-protect the PDF (AES-256). */
+  encrypt?: EncryptOptions | null;
+  /** Write a tagged (accessible) PDF: structure tree from `layout.tags`, decoration as artifacts. */
+  tagged?: boolean;
   /** value of the `{title}` token */
   title?: string;
   /** value of the `{date}` token */
@@ -223,13 +232,21 @@ export async function writeLayoutPdf(
           }),
         })),
     );
+  const wm = options.watermark;
+  const watermarkRun = wm
+    ? { fontFamily: wm.fontFamily, fontWeight: 700, bold: true, italic: false }
+    : null;
   await fonts.prepareText([
     ...textPrims.map((p) => ({ run: p.style, text: p.text })),
     ...decorationRuns,
+    ...(wm && watermarkRun
+      ? [{ run: watermarkRun, text: fillTemplate(wm.text, { page: "0123456789", pages: "0123456789", title: options.title ?? "", date: options.date ?? "" }) }]
+      : []),
   ]);
 
   const warnings = fonts.warnings;
   const hiddenText = createHiddenText(pdfDoc);
+  const tagger = options.tagged ? createTagger(pdfDoc, layout.tags ?? []) : null;
   const imageCfg: ImageResolution | null =
     options.imageResolution === false
       ? null
@@ -398,6 +415,41 @@ export async function writeLayoutPdf(
    * Draws the document between `top` and `bottom` (CSS px) onto `page`, with `top` landing at
    * `originTopPt` (PDF points from the page bottom), clipped to the rectangle `clip`.
    */
+  /** Opens or closes a clip or transform: always replayed, so the graphics state stays balanced. */
+  const isScope = (p: Prim) => p.type.endsWith("-start") || p.type.endsWith("-end");
+  // Where each primitive really lands (through any transforms), computed once for all pages.
+  const prims = layout.prims;
+  const extTop = new Float64Array(prims.length);
+  const extBottom = new Float64Array(prims.length);
+  {
+    const stack: Matrix2D[] = [];
+    for (let i = 0; i < prims.length; i++) {
+      const p = prims[i]!;
+      if (p.type === "transform-start") {
+        stack.push(stack.length ? multiplyMatrix(stack[stack.length - 1]!, p.matrix) : p.matrix);
+        continue;
+      }
+      if (p.type === "transform-end") {
+        stack.pop();
+        continue;
+      }
+      if (isScope(p)) continue;
+      const q = p as Prim & { x: number; y: number; w: number; h: number };
+      const m = stack[stack.length - 1];
+      if (!m) {
+        extTop[i] = q.y;
+        extBottom[i] = q.y + q.h;
+        continue;
+      }
+      const y1 = m[1] * q.x + m[3] * q.y + m[5];
+      const y2 = m[1] * (q.x + q.w) + m[3] * q.y + m[5];
+      const y3 = m[1] * q.x + m[3] * (q.y + q.h) + m[5];
+      const y4 = m[1] * (q.x + q.w) + m[3] * (q.y + q.h) + m[5];
+      extTop[i] = Math.min(y1, y2, y3, y4);
+      extBottom[i] = Math.max(y1, y2, y3, y4);
+    }
+  }
+
   async function drawRegion(
     page: PDFPage,
     top: number,
@@ -457,18 +509,12 @@ export async function writeLayoutPdf(
     // Content inside a transform lands away from where its untransformed box sits, so whether it
     // is on this page is decided from where the transforms (outermost first) really put it.
     const transforms: Matrix2D[] = [];
-    const verticalExtent = (r: { x: number; y: number; w: number; h: number }) => {
-      const m = transforms[transforms.length - 1]!;
-      const ys = [
-        [r.x, r.y],
-        [r.x + r.w, r.y],
-        [r.x, r.y + r.h],
-        [r.x + r.w, r.y + r.h],
-      ].map(([x, y]) => m[1] * x! + m[3] * y! + m[5]);
-      return { top: Math.min(...ys), bottom: Math.max(...ys) };
-    };
 
-    for (const p of layout.prims) {
+    for (let index = 0; index < prims.length; index++) {
+      const p = prims[index]!;
+      // Not a scope, and not on this page: skipped before anything else (the common case on a
+      // long document, so nothing is allocated for it).
+      if (!isScope(p) && (extBottom[index]! <= top + 0.01 || extTop[index]! >= bottom - 0.01)) continue;
       if (
         p.type === "clip-end" ||
         p.type === "transform-end" ||
@@ -529,11 +575,16 @@ export async function writeLayoutPdf(
       // Strictly outside the region: a line that starts exactly at the cut belongs to the next
       // page only. (Drawing it here too, clipped away, would leave invisible duplicate text that
       // copy, search and screen readers still find.)
-      const extent = transforms.length
-        ? verticalExtent(p)
-        : { top: p.y, bottom: p.y + p.h };
-      if (extent.bottom <= top + 0.01 || extent.top >= bottom - 0.01) continue;
       if (p.type === "link" && !withLinks) continue;
+      // Tagged PDF: words and images belong to their element; everything else is an artifact.
+      // (A repeated table header is drawn again on later pages: an artifact there too.)
+      const tagged = !!tagger && p.type !== "link";
+      if (tagged) {
+        const tag = (p as { tag?: number }).tag;
+        if (withLinks && (p.type === "text" || p.type === "image") && tag !== undefined) tagger!.begin(page, tag);
+        else page.pushOperators(artifactStart());
+      }
+      try {
       const b = box(p);
 
       if (p.type === "shadow") {
@@ -911,11 +962,47 @@ export async function writeLayoutPdf(
         const thick = p.style.decoThickness ? p.style.decoThickness * k : Math.max(0.4, size * 0.06);
         const decoColor = p.style.decoColor ?? p.style.color;
         const decoAlpha = p.alpha * decoColor.a;
-        const band = (offsetFromBaseline: number) =>
-          fillOps(pathOps(X(p.x), Y(p.baseline) + offsetFromBaseline - thick / 2, p.w * k, thick, null), decoColor, decoAlpha);
+        const decoStyle = p.style.decoStyle ?? "solid";
+        const x0 = X(p.x);
+        const x1 = X(p.x) + p.w * k;
+        const line = (y: number, dash: number[], cap: 0 | 1, path?: Operator[]) =>
+          page.pushOperators(
+            pushGraphicsState(),
+            ...withAlpha(page, decoAlpha),
+            setStrokingColor(rgb(decoColor.r, decoColor.g, decoColor.b)),
+            setLineWidth(thick),
+            setLineCap(cap),
+            setDashPattern(dash, 0),
+            ...(path ?? [moveTo(x0, y), lineTo(x1, y)]),
+            stroke(),
+            popGraphicsState(),
+          );
+        const band = (offsetFromBaseline: number) => {
+          const y = Y(p.baseline) + offsetFromBaseline;
+          if (decoStyle === "dotted") line(y, [0, thick * 2], 1);
+          else if (decoStyle === "dashed") line(y, [thick * 3, thick * 2], 0);
+          else if (decoStyle === "wavy") {
+            // A wave a few line-widths long and tall, as browsers draw it.
+            const len = Math.max(2, thick * 4);
+            const amp = Math.max(0.6, thick * 1.2);
+            const path: Operator[] = [moveTo(x0, y)];
+            for (let x = x0, up = true; x < x1; x += len / 2, up = !up) {
+              const xe = Math.min(x1, x + len / 2);
+              const dy = up ? amp : -amp;
+              path.push(appendBezierCurve(x + (xe - x) / 3, y + dy, x + ((xe - x) * 2) / 3, y + dy, xe, y));
+            }
+            line(y, [], 1, path);
+          } else if (decoStyle === "double") {
+            fillOps(pathOps(x0, y - thick * 1.5, p.w * k, thick, null), decoColor, decoAlpha);
+            fillOps(pathOps(x0, y + thick * 0.5, p.w * k, thick, null), decoColor, decoAlpha);
+          } else fillOps(pathOps(x0, y - thick / 2, p.w * k, thick, null), decoColor, decoAlpha);
+        };
         if (p.style.underline) band(-size * 0.11);
         if (p.style.strike) band(size * 0.3);
         if (p.style.overline) band(p.style.ascent * k * 0.95);
+      }
+      } finally {
+        if (tagged) tagger!.end(page);
       }
     }
 
@@ -928,6 +1015,7 @@ export async function writeLayoutPdf(
     pageRefs.push(page.ref);
 
     if (options.pageBackground) {
+      if (tagger) page.pushOperators(artifactStart());
       page.drawRectangle({
         x: 0,
         y: 0,
@@ -939,6 +1027,7 @@ export async function writeLayoutPdf(
           options.pageBackground.b,
         ),
       });
+      if (tagger) page.pushOperators(artifactEnd());
     }
 
     if (slice.repeat) {
@@ -1010,6 +1099,35 @@ export async function writeLayoutPdf(
     link.page.node.addAnnot(pdfDoc.context.register(annotation));
   }
 
+  // The watermark, centred on each page and turned.
+  if (wm && watermarkRun) {
+    pdfDoc.getPages().forEach((page, i) => {
+      const text = fillTemplate(wm.text, {
+        page: String(i + 1),
+        pages: String(pageCount),
+        title: options.title ?? "",
+        date: options.date ?? "",
+      });
+      if (!text) return;
+      const run = { ...watermarkRun, fontSizePt: wm.fontSize, color: wm.color, text };
+      let width = text.length * wm.fontSize * 0.55;
+      try {
+        width = fonts.resolve(run).widthOfTextAtSize(text, wm.fontSize);
+      } catch {
+        /* estimate */
+      }
+      const a = (wm.angle * Math.PI) / 180;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      // The text's centre (half its width along, a third of its size up) on the page centre.
+      const cx = options.pageWidthPt / 2 - (cos * width) / 2 + (sin * wm.fontSize * 0.35);
+      const cy = options.pageHeightPt / 2 - (sin * width) / 2 - (cos * wm.fontSize * 0.35);
+      page.pushOperators(artifactStart(), pushGraphicsState(), concatTransformationMatrix(cos, sin, -sin, cos, cx, cy));
+      drawRunText(page, fonts, run, 0, 0, { opacity: wm.opacity });
+      page.pushOperators(popGraphicsState(), artifactEnd());
+    });
+  }
+
   // Headers and footers, now that the page count is known.
   if (options.header || options.footer) {
     const pages = pdfDoc.getPages();
@@ -1020,10 +1138,12 @@ export async function writeLayoutPdf(
         title: options.title ?? "",
         date: options.date ?? "",
       };
+      if (tagger) page.pushOperators(artifactStart());
       if (options.header)
         drawDecoration(page, options.header, values, "header");
       if (options.footer)
         drawDecoration(page, options.footer, values, "footer");
+      if (tagger) page.pushOperators(artifactEnd());
     });
   }
 
@@ -1036,9 +1156,17 @@ export async function writeLayoutPdf(
   }
 
   hiddenText.finish();
+  tagger?.finish(options.metadata?.language);
+  const deflate = await nativeDeflate();
+  if (deflate) useDeflate(pdfDoc, deflate);
   applyMetadata(pdfDoc, options.metadata);
 
   images.finish();
+  if (options.encrypt) {
+    // Object streams would be written after encryption, unencrypted: off for a protected file.
+    await encryptDocument(pdfDoc, options.encrypt);
+    return { bytes: await pdfDoc.save({ useObjectStreams: false }), warnings, pageCount };
+  }
   return { bytes: await pdfDoc.save(), warnings, pageCount };
 
   function drawDecoration(

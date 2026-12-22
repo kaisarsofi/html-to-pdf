@@ -25,7 +25,19 @@ Your server writes the PDF with no browser, which makes this the cheapest way to
 server: a Node function and no Chromium. Writing the nine example documents (one to three pages each)
 took 4–182 ms each in Node 22 on an Apple-silicon laptop. Their layouts were 25–182 KB of JSON,
 4–38 KB gzipped, plus the bytes of any web font the page uses (Inter is ~160 KB, which the server
-can supply instead: see `fonts` below). Send the layout gzipped if your stack does not already.
+can supply instead: see `fonts` below).
+
+`packLayout(layout)` gzips it in the browser (a 5000-row table: 4.4 MB of JSON, 308 KB packed),
+and `renderLayout` takes the request body's bytes as they are, packed or not:
+
+```ts
+const body = await packLayout(await extractLayout('#report'));
+await fetch('/api/pdf', { method: 'POST', body });
+// server: renderLayout(new Uint8Array(await request.arrayBuffer()))
+```
+
+Unpacking stops at `limits.maxLayoutBytes` (150 MB), so a small upload cannot expand without limit.
+On Node the PDF is compressed with Node's own zlib, which is several times faster.
 
 ```ts
 // In the browser

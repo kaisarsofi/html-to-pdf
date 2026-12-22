@@ -6,6 +6,7 @@
  * on a server it arrives from a client and must be treated as untrusted input.
  */
 
+import type { StructTag } from "./tagging.js";
 import type { PdfConfig } from "../config.js";
 import type { FontSource } from "./font-registry.js";
 import type {
@@ -32,9 +33,14 @@ export type SerializedFont = {
 };
 
 /** The options a layout carries for the side that renders it. All of it plain data. */
+const STRUCT_ROLES = new Set([
+  "Document", "Part", "Art", "Sect", "Div", "BlockQuote", "Caption", "P", "H", "H1", "H2", "H3", "H4", "H5", "H6",
+  "L", "LI", "Lbl", "LBody", "Table", "THead", "TBody", "TFoot", "TR", "TH", "TD", "Figure", "Span", "Link",
+]);
+
 export type LayoutConfig = Pick<
   PdfConfig,
-  "page" | "links" | "metadata" | "outline" | "bundledFallbackFont"
+  "page" | "links" | "metadata" | "outline" | "bundledFallbackFont" | "tagged"
 >;
 
 /**
@@ -76,6 +82,8 @@ export type PdfLayout = {
   repeats: RepeatBand[];
   anchors: Record<string, number>;
   headings: Heading[];
+  /** structure elements of a tagged PDF (when extracted with `tagged: true`) */
+  tags?: StructTag[];
   notes: string[];
   /** found while measuring (fonts that cannot be embedded, blocked images) */
   warnings: string[];
@@ -315,6 +323,7 @@ export function toLayout(wire: PdfLayout): Layout {
     repeats: wire.repeats,
     anchors: wire.anchors,
     headings: wire.headings,
+    ...(wire.tags ? { tags: wire.tags } : {}),
   };
 }
 
@@ -334,6 +343,8 @@ export type LayoutLimits = {
   maxPages?: number;
   /** Document height in CSS px. Default 2,000,000. */
   maxHeight?: number;
+  /** Size of the layout JSON, once unpacked, when it is given as bytes. Default 150 MB. */
+  maxLayoutBytes?: number;
 };
 
 export const DEFAULT_LIMITS: Required<LayoutLimits> = {
@@ -343,6 +354,7 @@ export const DEFAULT_LIMITS: Required<LayoutLimits> = {
   maxFonts: 64,
   maxPages: 1000,
   maxHeight: 2_000_000,
+  maxLayoutBytes: 150 * 1024 * 1024,
 };
 
 /** Thrown by `validateLayout` (and so by `renderLayout`) for a layout it will not render. */
@@ -426,6 +438,21 @@ export function validateLayout(
   if (!num(l.height) || (l.height as number) <= 0 || (l.height as number) > lim.maxHeight)
     fail(`"height" must be a positive number of CSS px (at most ${lim.maxHeight})`);
 
+  // Structure tags: standard roles only (they become PDF names), parents before children.
+  const tagCount = Array.isArray(l.tags) ? l.tags.length : 0;
+  if (l.tags !== undefined) {
+    if (!Array.isArray(l.tags) || l.tags.length > lim.maxPrims) fail('"tags" must be an array');
+    (l.tags as unknown[]).forEach((t0, i) => {
+      if (!isObject(t0)) fail(`tag ${i} must be an object`);
+      const t = t0 as Record<string, unknown>;
+      if (typeof t.role !== "string" || !STRUCT_ROLES.has(t.role))
+        fail(`tag ${i}: "role" must be a standard structure type`);
+      if (t.parent !== undefined && (!Number.isInteger(t.parent) || (t.parent as number) < 0 || (t.parent as number) >= i))
+        fail(`tag ${i}: "parent" must index an earlier tag`);
+      if (t.alt !== undefined && (typeof t.alt !== "string" || t.alt.length > 2000)) fail(`tag ${i}: "alt" must be a short string`);
+    });
+  }
+
   // Prims: known types, finite geometry, balanced scopes, safe links, bounded text.
   if (!Array.isArray(l.prims)) fail('"prims" must be an array');
   const prims = l.prims as unknown[];
@@ -484,6 +511,8 @@ export function validateLayout(
     for (const k of ["x", "y", "w", "h"]) {
       if (!num(prim[k])) fail(`prim ${i} needs a numeric "${k}"`);
     }
+    if (prim.tag !== undefined && (!Number.isInteger(prim.tag) || (prim.tag as number) < 0 || (prim.tag as number) >= tagCount))
+      fail(`prim ${i}: "tag" must index "tags"`);
     if (prim.type === "text") {
       if (typeof prim.text !== "string" || prim.text.length > 10000)
         fail(`prim ${i}: "text" must be a string of at most 10000 characters`);

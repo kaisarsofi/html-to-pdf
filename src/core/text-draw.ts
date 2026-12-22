@@ -9,7 +9,14 @@
  */
 
 import {
+  beginText,
+  endText,
   popGraphicsState,
+  setFillingRgbColor,
+  setFontAndSize,
+  setTextMatrix,
+  showText,
+  PDFName,
   pushGraphicsState,
   rgb,
   setCharacterSpacing,
@@ -21,6 +28,19 @@ import {
   type PDFPage,
 } from "pdf-lib";
 import type { FontRegistry, RunStyle } from "./font-registry.js";
+
+/** Each page's resource name for each font, so a word does not search the page's fonts again. */
+const fontNames = new WeakMap<PDFPage, Map<PDFFont, PDFName>>();
+function fontNameOn(page: PDFPage, font: PDFFont): PDFName {
+  let names = fontNames.get(page);
+  if (!names) fontNames.set(page, (names = new Map()));
+  let name = names.get(font);
+  if (!name) {
+    name = page.node.newFontDictionary(font.name, font.ref);
+    names.set(font, name);
+  }
+  return name;
+}
 
 export type DrawRun = RunStyle & {
   text: string;
@@ -128,7 +148,24 @@ export function drawRunText(
       setLineWidth(stroke.widthPt),
     );
   }
+  const opaque = extras.opacity === undefined || extras.opacity >= 1;
   for (const { font, text, size: partSize } of parts) {
+    if (opaque) {
+      // Straight to the content stream: what drawText writes for one line, without re-checking
+      // its options and searching the page's font list for every word.
+      page.pushOperators(
+        pushGraphicsState(),
+        beginText(),
+        setFillingRgbColor(run.color.r, run.color.g, run.color.b),
+        setFontAndSize(fontNameOn(page, font), partSize),
+        setTextMatrix(1, 0, 0, 1, x, y),
+        showText(font.encodeText(text)),
+        endText(),
+        popGraphicsState(),
+      );
+      x += font.widthOfTextAtSize(text, partSize) + spacing * [...text].length;
+      continue;
+    }
     page.drawText(text, {
       x,
       y,

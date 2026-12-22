@@ -122,6 +122,7 @@ export async function createDesktopRender(
         doc.head.appendChild(copy);
       });
     await Promise.all(sheetLoads);
+    if (config.media === "print") usePrintRules(doc);
 
     // Ancestors: empty shells with the same tag and classes, so descendant selectors
     // and inherited text styles still apply, with their layout neutralised.
@@ -383,4 +384,42 @@ function shrinkToFit(el: HTMLElement, s: CSSStyleDeclaration): void {
   set("transform-origin", "0 0");
   set("margin-right", `${marginRight - extra}px`);
   set("margin-bottom", `${marginBottom - el.offsetHeight * (1 - scale)}px`);
+}
+
+/**
+ * `render.media: 'print'`: the page's print rules apply instead of its screen rules, as when the
+ * browser prints. `@media print` blocks and `media="print"` sheets are switched on, `screen` ones
+ * off. (A stylesheet from another origin cannot be read, so its blocks stay as they are.)
+ */
+function usePrintRules(doc: Document): void {
+  const swap = (text: string) =>
+    text
+      .split(",")
+      .map((q) => q.replace(/\bprint\b/gi, "all").replace(/^\s*(only\s+)?screen\b/i, "not all"))
+      .join(",");
+  doc.head.querySelectorAll<HTMLLinkElement | HTMLStyleElement>("link, style").forEach((node) => {
+    const media = node.getAttribute("media");
+    if (media) node.setAttribute("media", swap(media));
+  });
+  const walk = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      // Rules of the frame's document come from another window: no instanceof across windows.
+      const media = (rule as CSSMediaRule).media;
+      if (media && typeof media.mediaText === "string") {
+        const before = media.mediaText;
+        const after = swap(before);
+        if (after !== before) media.mediaText = after;
+        walk((rule as CSSMediaRule).cssRules);
+      } else if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) {
+        walk((rule as CSSGroupingRule).cssRules);
+      }
+    }
+  };
+  for (const sheet of Array.from(doc.styleSheets)) {
+    try {
+      walk(sheet.cssRules);
+    } catch {
+      /* cross-origin: unreadable */
+    }
+  }
 }

@@ -10,6 +10,7 @@ import type { Radii } from "./layout-math.js";
 import type { PathSegment } from "./svg-path.js";
 import type { AvoidBand } from "./page-breaker.js";
 import type { RunStyle } from "./font-registry.js";
+import type { StructTag } from "./tagging.js";
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
@@ -69,6 +70,8 @@ export type ImagePrim = Rect & {
   posY?: number;
   /** tell the viewer to smooth this image when scaling up (low-resolution gradients) */
   smooth?: boolean;
+  /** index of its figure in `layout.tags` (an <img> with alt text) */
+  tag?: number;
 };
 
 export type TextInfo = RunStyle & {
@@ -84,6 +87,8 @@ export type TextInfo = RunStyle & {
   /** the decoration's colour and thickness (CSS px), when not the text's own colour / automatic */
   decoColor?: Rgba;
   decoThickness?: number;
+  /** text-decoration-style, when not solid */
+  decoStyle?: "double" | "dotted" | "dashed" | "wavy";
   /** -webkit-text-stroke: width in CSS px and colour; with a transparent fill, only the outline */
   stroke?: { w: number; color: Rgba };
   /** font-variant: small-caps ("lower": lowercase letters as small capitals) or all-small-caps ("all") */
@@ -104,6 +109,8 @@ export type TextPrim = Rect & {
    */
   raster?: Uint8Array;
   rasterRef?: string;
+  /** index of the element this word belongs to in `layout.tags` */
+  tag?: number;
 };
 
 /** [a, b, c, d, e, f]: x' = a*x + c*y + e, y' = b*x + d*y + f (the SVG / PDF convention). */
@@ -247,4 +254,6 @@ export type Layout = {
   anchors?: Record<string, number>;
   /** Headings in document order, for the outline. */
   headings?: Heading[];
+  /** Structure elements for a tagged PDF; words and images point here with `tag`. */
+  tags?: StructTag[];
 };

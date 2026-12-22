@@ -192,9 +192,12 @@ export async function renderLayoutPdf(
     pageBackground: cfg.page.background,
     header: cfg.page.header,
     footer: cfg.page.footer,
+    watermark: cfg.page.watermark,
     ...(title ? { title } : {}),
     date: new Date().toISOString().slice(0, 10),
     outlineLevels: cfg.outlineLevels,
+    tagged: cfg.tagged,
+    encrypt: cfg.protect,
     metadata: {
       ...cfg.metadata,
       ...(title ? { title } : {}),

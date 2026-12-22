@@ -71,6 +71,18 @@ All notable changes to this project are documented here. The format follows
 - `font-variant: small-caps` / `all-small-caps`.
 - `text-shadow`, blur included: drawn by the browser as a picture under the word, which stays
   real text (copied once).
+- **Tagged, accessible PDF** (`tagged: true`): structure tree (headings, paragraphs, lists,
+  tables, figures with alt text), decoration marked as artifacts, document language and title.
+- **Password protection** (`protect`): AES-256 with user / owner passwords and print, copy,
+  modify and annotate permissions.
+- `page.watermark`: text across every page, with page tokens.
+- `render.media: 'print'` applies the page's print stylesheet.
+- `packLayout()`: the layout gzipped for upload (about 14× smaller); `renderLayout` accepts the
+  bytes, packed or not, with an unpacked-size limit (`limits.maxLayoutBytes`).
+- Dotted, dashed, double and wavy text decorations.
+- Faster on long documents: about 1.8× on a 5000-row table on the server (native zlib on Node,
+  text written straight to the content stream, page-break bands deduplicated), and its PDF 40%
+  smaller.
 - Same-origin `<iframe>`s (including `srcdoc` and script-written ones) print their content,
   grown to its full height.
 - WebGL canvases made without `preserveDrawingBuffer` are copied during an animation frame.

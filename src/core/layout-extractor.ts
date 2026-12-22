@@ -38,6 +38,7 @@ import {
 import type { AvoidBand } from "./page-breaker.js";
 import { parseSvgPath, type PathSegment } from "./svg-path.js";
 import { markerFor, ordinalOf } from "./markers.js";
+import type { StructTag } from "./tagging.js";
 import { mayNeedRaster, parseTextShadow, rasterizeShadows, rasterizeWord, type Shadow } from "./raster-text.js";
 import {
   isScopePrim,
@@ -112,6 +113,8 @@ export type ExtractOptions = {
    * px; at most `max` words are drawn.
    */
   rasterText?: { covered?: (cp: number) => boolean; scale?: number; max?: number } | false;
+  /** Record each word's and image's element role (`layout.tags`), for a tagged PDF. */
+  tags?: boolean;
 };
 
 export async function analyzeLayout(
@@ -240,6 +243,7 @@ export async function analyzeLayout(
       ...(deco.overline ? { overline: true } : {}),
       ...(deco.color ? { decoColor: deco.color } : {}),
       ...(deco.thickness ? { decoThickness: deco.thickness } : {}),
+      ...(deco.style ? { decoStyle: deco.style } : {}),
       ...(strokeW > 0 ? { stroke: { w: strokeW, color: parseCssColor(sx.webkitTextStrokeColor || s.color) } } : {}),
       visible: s.visibility !== "hidden",
     };
@@ -249,7 +253,7 @@ export async function analyzeLayout(
     return info;
   }
 
-  type Deco = { underline: boolean; strike: boolean; overline: boolean; color?: TextInfo["color"]; thickness?: number };
+  type Deco = { underline: boolean; strike: boolean; overline: boolean; color?: TextInfo["color"]; thickness?: number; style?: TextInfo["decoStyle"] };
   const decoCache = new WeakMap<Element, Deco>();
   /**
    * The decorations drawn on an element's text: its own `text-decoration` and every ancestor's
@@ -278,8 +282,8 @@ export async function analyzeLayout(
       deco.color = c.r !== textColor.r || c.g !== textColor.g || c.b !== textColor.b || c.a !== textColor.a ? c : undefined;
       const t = parseFloat(s.textDecorationThickness);
       deco.thickness = Number.isFinite(t) && t > 0 ? t : undefined;
-      if (s.textDecorationStyle && s.textDecorationStyle !== "solid")
-        noteOnce("deco-style", `text-decoration-style "${s.textDecorationStyle}" is drawn as a solid line`);
+      const style = s.textDecorationStyle;
+      deco.style = style === "double" || style === "dotted" || style === "dashed" || style === "wavy" ? style : undefined;
     }
     decoCache.set(el, deco);
     return deco;
@@ -334,6 +338,47 @@ export async function analyzeLayout(
       ) ?? undefined
     );
   }
+
+  // ---- structure, for a tagged PDF ----
+  const tags: StructTag[] = [];
+  const tagOf = new WeakMap<Element, number>();
+  const CONTAINERS: Record<string, string> = {
+    UL: "L", OL: "L", LI: "LI", TABLE: "Table", THEAD: "THead", TBODY: "TBody", TFOOT: "TFoot",
+    TR: "TR", TD: "TD", TH: "TH", BLOCKQUOTE: "BlockQuote", SECTION: "Sect", ARTICLE: "Art",
+    NAV: "Sect", ASIDE: "Sect", FIGURE: "Figure",
+  };
+  const ensureTag = (node: Element, role: string, alt?: string): number => {
+    const hit = tagOf.get(node);
+    if (hit !== undefined) return hit;
+    let parent: number | undefined;
+    for (let a = node === root ? null : node.parentElement; a; a = a === root ? null : a.parentElement) {
+      const r = CONTAINERS[a.tagName];
+      if (r) {
+        parent = ensureTag(a, r);
+        break;
+      }
+    }
+    const index = tags.length;
+    tags.push({ role, ...(parent !== undefined ? { parent } : {}), ...(alt ? { alt } : {}) });
+    tagOf.set(node, index);
+    return index;
+  };
+  /** The structure element a word of `el` belongs to: its block, by role. */
+  const textTag = (el: Element): number | undefined => {
+    if (!options.tags) return undefined;
+    const block = blockFor(el);
+    const name = block.tagName;
+    const heading = /^H([1-6])$/.exec(name);
+    const role = heading ? `H${heading[1]}` : CONTAINERS[name] && /^(LI|TD|TH)$/.test(name) ? CONTAINERS[name]! : name === "CAPTION" ? "Caption" : "P";
+    return ensureTag(block, role);
+  };
+  /** An image's figure, with its alt text; none for a decorative one (alt=""). */
+  const imageTag = (img: Element): number | undefined => {
+    if (!options.tags) return undefined;
+    const alt = img.getAttribute("alt") ?? img.getAttribute("aria-label") ?? img.getAttribute("title");
+    if (!alt) return undefined;
+    return ensureTag(img, "Figure", alt);
+  };
 
   /** Overflow clips in force, innermost last, in root coordinates. */
   const clipStack: (Rect & { ellipsis: boolean; ellipsisDone?: boolean })[] = [];
@@ -600,6 +645,7 @@ export async function analyzeLayout(
         }
         emitTextShadows(el, text, box, info.ascent, alpha);
         const raster = rasterFor(text, elStyle, box, info.ascent);
+        const tag = textTag(el);
         prims.push({
           type: "text",
           text,
@@ -608,6 +654,7 @@ export async function analyzeLayout(
           style: info,
           alpha,
           ...(raster ? { raster } : {}),
+          ...(tag !== undefined ? { tag } : {}),
         });
         placed(box.y, box.y + box.h);
         wordOf(el, box.y, box.h);
@@ -950,6 +997,7 @@ export async function analyzeLayout(
       return;
     }
     const pos = parsePosition(css(style, "object-position"));
+    const figure = imageTag(el);
     prims.push({
       type: "image",
       ...box,
@@ -961,6 +1009,7 @@ export async function analyzeLayout(
       fit: css(style, "object-fit") || "fill",
       posX: pos.x,
       posY: pos.y,
+      ...(figure !== undefined ? { tag: figure } : {}),
     });
     placed(box.y, box.y + box.h);
   }
@@ -1951,9 +2000,19 @@ export async function analyzeLayout(
     if (lines.length >= 2) paragraphs.push(lines.flat());
   }
 
+  // Every word of a line gives the same band: keep each once (a 5000-row table had 40000).
+  const seen = new Set<string>();
+  const uniqueAvoid = avoid.filter((b) => {
+    const key = `${Math.round(b.top * 100)},${Math.round(b.bottom * 100)},${b.soft ? 1 : b.keep ? 2 : 0}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
   return {
     prims,
-    avoid,
+    ...(options.tags ? { tags } : {}),
+    avoid: uniqueAvoid,
     paragraphs,
     breaks,
     repeats,

@@ -133,7 +133,8 @@ borders and rounded corners · images, SVG and `<canvas>` charts · form fields 
 list bullets and numbers, `::before` / `::after` content and counters · clickable `http` /
 `mailto:` / `tel:` links · `transform`, `clip-path` and `box-shadow` · any script and emoji
 (words no font has are drawn by the browser, and still copy and search) · vertical writing,
-small caps and `text-shadow` · same-origin iframes · WebGL charts and maps · `₹` and friends
+small caps and `text-shadow` · same-origin iframes · WebGL charts and maps · tagged, accessible PDF · password protection
+and watermarks · print stylesheets · `₹` and friends
 without installing a font.
 
 Anything that could only be approximated comes back in `notes`, and anything that changed the

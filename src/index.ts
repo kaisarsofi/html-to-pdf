@@ -79,6 +79,7 @@ export {
   type RenderLayoutOptions,
 } from "./render-layout.js";
 export { extractLayout } from "./extract.js";
+export { packLayout } from "./core/pack.js";
 export {
   previewPageBreaks,
   type PageBreakPreview,

@@ -3,6 +3,7 @@
  * (Node, Bun, Deno, a serverless function, a worker). No browser, no DOM, no network.
  */
 
+import { unpackLayout } from "./core/pack.js";
 import {
   resolveConfig,
   type PdfConfig,
@@ -11,6 +12,7 @@ import {
 import type { FontSource } from "./core/font-registry.js";
 import { renderLayoutPdf } from "./core/render.js";
 import {
+  DEFAULT_LIMITS,
   deserializeFonts,
   toLayout,
   validateLayout,
@@ -62,11 +64,19 @@ function mergeConfig(
  * never fetched, and only http, https, mailto and tel links are kept.
  */
 export async function renderLayout(
-  input: PdfLayout | string,
+  input: PdfLayout | string | Uint8Array | ArrayBuffer,
   options: RenderLayoutOptions = {},
 ): Promise<PdfResult> {
   const limits = options.limits ?? {};
-  const wire = validateLayout(input, limits);
+  // Bytes: the request body as it arrived, gzipped by packLayout() or plain JSON.
+  const source =
+    input instanceof Uint8Array || input instanceof ArrayBuffer
+      ? await unpackLayout(
+          input instanceof Uint8Array ? input : new Uint8Array(input),
+          limits.maxLayoutBytes ?? DEFAULT_LIMITS.maxLayoutBytes,
+        )
+      : input;
+  const wire = validateLayout(source, limits);
   const requested = options.ignoreLayoutConfig
     ? (options.config ?? {})
     : mergeConfig(wire.config, options.config);

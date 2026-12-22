@@ -29,6 +29,7 @@ await downloadPdf(element, 'quote.pdf', {
 | `page.background` | none | `{ r, g, b }` from 0 to 1, painted behind each page. |
 | `page.header` | none | Text in the top margin of every page. A string is centred; `{ left?, center?, right?, fontSize?, color?, fontFamily? }` places it. Tokens: `{page}`, `{pages}`, `{title}`, `{date}`. |
 | `page.footer` | none | The same, in the bottom margin. `'Page {page} of {pages}'` numbers the pages. |
+| `page.watermark` | none | Text across every page: `'DRAFT'`, or `{ text, fontSize?: 72, color?, opacity?: 0.15, angle?: 45, fontFamily? }`. Same tokens as headers. |
 | `page.repeatTableHeaders` | `true` | Repeat a table's `<thead>` at the top of every page the table continues on. |
 | `page.keepHeadingsWithNext` | `true` | Never end a page right after a heading (or a `<thead>`, or anything with `break-after: avoid`): it moves to the next page with the line that follows it. |
 | `page.orphans` | `2` | The fewest lines of a paragraph left at the bottom of a page (1–10). |
@@ -83,6 +84,7 @@ element exactly as it is on screen instead.
 | `render.theme` | `'light'` | `'light'`, `'dark'`, or `'auto'` to keep the page's current theme. |
 | `render.hide` | `'[data-pdf-hide]'` | Elements matching this are removed — buttons, toolbars, anything that only makes sense on screen. |
 | `render.skip` | `'[data-pdf-skip]'` | Elements matching this, and their contents, are skipped. |
+| `render.media` | `'screen'` | `'print'` applies the page's print stylesheet (`@media print`) instead, as when the browser prints. |
 | `render.expandScrollAreas` | `true` | A box that scrolls on screen prints all of its content: one that scrolls down is unrolled, one with content wider than itself (a wide table) is shrunk to fit. Same-origin iframes grow to their content. `false` prints only the visible part. |
 
 The desktop render also brings along what the user typed into form fields, ticked and chose,
@@ -122,6 +124,8 @@ See [images.md](./images.md).
 | `links` | `true` | Make `http`, `mailto:` and `tel:` links clickable, and links to `#id` inside the document jump to that element's page. |
 | `outline` | `true` | A bookmark outline in the viewer's sidebar, built from `<h1>`–`<h3>`. A number sets the deepest level (`outline: 2` for `<h1>` and `<h2>`); `false` turns it off. |
 | `logWarnings` | `true` | Print `warnings` to the console. |
+| `tagged` | `false` | A tagged, accessible PDF: headings, paragraphs, lists, tables and images with alt text are marked for screen readers; backgrounds, borders, headers, footers and watermarks are marked as decoration (PDF/UA, WCAG). About a fifth larger. |
+| `protect` | none | Password protection, AES-256: `{ userPassword?, ownerPassword?, permissions?: { print, copy, modify, annotate } }`. Without `userPassword` anyone can open it but the permissions apply. On a server, set it in `renderLayout`'s `config`, never in the browser. |
 | `flow.oversized` | `'scale'` | `'flow'` layout only: an image taller than a page is shrunk to fit (`'scale'`) or left to run off the page (`'overflow'`). |
 | `flow.minFill` | `0.4` | `'flow'` layout only: the smallest fraction of a page a shrunk image may be reduced to. |
 

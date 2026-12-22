@@ -12,6 +12,7 @@
  */
 
 export { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
+export { packLayout, unpackLayout } from "./core/pack.js";
 export {
   validateLayout,
   LayoutError,

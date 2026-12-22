@@ -138,6 +138,7 @@ export async function measure(root: Element, cfg: ResolvedConfig, doc: Document)
     .filter((r): r is string => !!r);
   const layout = await analyzeLayout(root, {
     skip: skipSelector(cfg),
+    tags: cfg.tagged,
     rasterText: cfg.rasterFallback
       ? { covered: (cp) => ranges.some((r) => unicodeRangeCovers(r, cp)) }
       : false,
@@ -232,6 +233,7 @@ export async function extractLayout(
     if (config.links !== undefined) layoutConfig.links = config.links;
     if (config.metadata) layoutConfig.metadata = config.metadata;
     if (config.outline !== undefined) layoutConfig.outline = config.outline;
+    if (config.tagged !== undefined) layoutConfig.tagged = config.tagged;
     if (config.bundledFallbackFont !== undefined)
       layoutConfig.bundledFallbackFont = config.bundledFallbackFont;
 
@@ -249,6 +251,7 @@ export async function extractLayout(
       repeats: round(m.layout.repeats ?? []) as PdfLayout["repeats"],
       anchors: round(m.layout.anchors ?? {}) as Record<string, number>,
       headings: round(m.layout.headings ?? []) as PdfLayout["headings"],
+      ...(m.layout.tags ? { tags: m.layout.tags } : {}),
       notes: m.layout.notes,
       warnings,
       ...(m.title ? { title: m.title } : {}),
