@@ -21,7 +21,7 @@ import { analyzeLayout } from "./core/layout-extractor.js";
 import { unicodeRangeCovers } from "./core/font-discovery.js";
 import { readPageRule, withPageRule } from "./core/page-rule.js";
 import { fitImage } from "./core/layout-math.js";
-import type { ImagePrim, Layout } from "./core/layout-types.js";
+import type { FieldBox, ImagePrim, Layout } from "./core/layout-types.js";
 import {
   LAYOUT_FORMAT,
   LAYOUT_VERSION,
@@ -154,6 +154,7 @@ export async function measure(root: Element, cfg: ResolvedConfig, doc: Document)
   const layout = await analyzeLayout(root, {
     skip: skipSelector(cfg),
     tags: cfg.tagged,
+    ...(cfg.onProgress ? { onProgress: cfg.onProgress } : {}),
     rasterText: cfg.rasterFallback
       ? { covered: (cp) => ranges.some((r) => unicodeRangeCovers(r, cp)) }
       : false,
@@ -270,6 +271,7 @@ export async function extractLayout(
       anchors: round(m.layout.anchors ?? {}) as Record<string, number>,
       headings: round(m.layout.headings ?? []) as PdfLayout["headings"],
       ...(m.layout.tags ? { tags: m.layout.tags } : {}),
+      ...(m.layout.fields ? { fields: round(m.layout.fields) as FieldBox[] } : {}),
       notes: m.layout.notes,
       warnings,
       ...(m.title ? { title: m.title } : {}),

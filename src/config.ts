@@ -266,6 +266,11 @@ export type PdfConfig = {
   flow?: FlowConfig;
   /** Print warnings (blocked images, missing fonts) to the console. Default true. */
   logWarnings?: boolean;
+  /**
+   * Called while the page is measured, with the share done from 0 to 1: for a progress bar on a
+   * long document. Measuring also pauses now and then so the page stays responsive.
+   */
+  onProgress?: (done: number) => void;
   /** What happens after `downloadPdf` saves the file. */
   download?: DownloadConfig;
   /** Title, author and other document properties. */
@@ -335,6 +340,7 @@ export type ResolvedConfig = {
   links: boolean;
   flow: { oversized: "scale" | "overflow"; minFill: number };
   logWarnings: boolean;
+  onProgress: ((done: number) => void) | null;
   metadata: MetadataConfig;
   /** deepest heading level in the outline; 0 for none */
   outlineLevels: number;
@@ -464,6 +470,7 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
       minFill: config.flow?.minFill ?? 0.4,
     },
     logWarnings: config.logWarnings ?? true,
+    onProgress: typeof config.onProgress === "function" ? config.onProgress : null,
     metadata: config.metadata ?? {},
     outlineLevels:
       config.outline === false

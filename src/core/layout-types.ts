@@ -72,6 +72,10 @@ export type ImagePrim = Rect & {
   smooth?: boolean;
   /** index of its figure in `layout.tags` (an <img> with alt text) */
   tag?: number;
+  /** a word's text-shadow, drawn as a picture */
+  shadowOfText?: true;
+  /** index in `layout.fields`, for a text-shadow of a field's words */
+  field?: number;
 };
 
 export type TextInfo = RunStyle & {
@@ -111,7 +115,22 @@ export type TextPrim = Rect & {
   rasterRef?: string;
   /** index of the element this word belongs to in `layout.tags` */
   tag?: number;
+  /** index in `layout.fields` of the `data-pdf-field` element this word is in */
+  field?: number;
+  /** Set by the server for a field's value: drawn at its natural width, aligned in the box. */
+  place?: FieldAlign;
 };
+
+export type FieldAlign = "left" | "center" | "right";
+
+/** A `data-pdf-field` name: letters, digits, `_`, `-` and `.`, as in `invoice.total`. */
+export const FIELD_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/**
+ * An element marked `data-pdf-field="name"`: a value the server writes itself (a total, a name),
+ * so what the browser sent for it is never what the PDF shows. The content box, in CSS px.
+ */
+export type FieldBox = Rect & { name: string; align: FieldAlign };
 
 /** [a, b, c, d, e, f]: x' = a*x + c*y + e, y' = b*x + d*y + f (the SVG / PDF convention). */
 export type Matrix = [number, number, number, number, number, number];
@@ -254,6 +273,8 @@ export type Layout = {
   anchors?: Record<string, number>;
   /** Headings in document order, for the outline. */
   headings?: Heading[];
+  /** Elements marked `data-pdf-field`; their words point here with `field`. */
+  fields?: FieldBox[];
   /** Structure elements for a tagged PDF; words and images point here with `tag`. */
   tags?: StructTag[];
 };

@@ -41,7 +41,10 @@ import { markerFor, ordinalOf } from "./markers.js";
 import type { StructTag } from "./tagging.js";
 import { mayNeedRaster, parseTextShadow, rasterizeShadows, rasterizeWord, type Shadow } from "./raster-text.js";
 import {
+  FIELD_NAME,
   isScopePrim,
+  type FieldAlign,
+  type FieldBox,
   type Heading,
   type Layout,
   type Matrix,
@@ -115,7 +118,12 @@ export type ExtractOptions = {
   rasterText?: { covered?: (cp: number) => boolean; scale?: number; max?: number } | false;
   /** Record each word's and image's element role (`layout.tags`), for a tagged PDF. */
   tags?: boolean;
+  /** Called as the page is measured, with the share done (0 to 1). */
+  onProgress?: (done: number) => void;
 };
+
+/** How long measuring runs before letting the page respond to input again, in ms. */
+const SLICE_MS = 30;
 
 export async function analyzeLayout(
   root: Element,
@@ -134,6 +142,21 @@ export async function analyzeLayout(
   const anchors: Record<string, number> = {};
   const headings: Heading[] = [];
   const notes: string[] = [];
+  const fields: FieldBox[] = [];
+
+  // Measuring a long page takes a while: hand the thread back now and then, so the page stays
+  // responsive, and say how far it has got. Only the top-level document reports progress.
+  const progress = options.onProgress;
+  const total = progress ? Math.max(1, root.getElementsByTagName("*").length) : 1;
+  let visited = 0;
+  let sliceStart = Date.now();
+  const tick = async () => {
+    visited++;
+    if (Date.now() - sliceStart < SLICE_MS) return;
+    progress?.(Math.min(0.99, visited / total));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    sliceStart = Date.now();
+  };
 
   // A heading (or anything with `break-after: avoid`) is kept with the first line of what follows
   // it: the band from its top to the bottom of the next piece of content placed below it.
@@ -475,6 +498,7 @@ export async function analyzeLayout(
       alpha,
       bytes: pic.bytes,
       fit: "fill",
+      shadowOfText: true,
     });
   }
 
@@ -1795,12 +1819,52 @@ export async function analyzeLayout(
       return;
     const alpha = parentAlpha * (parseFloat(style.opacity) || 0);
     if (alpha <= 0.001) return;
+    await tick();
 
+    const first = prims.length;
     const close = openEffects(el, style);
     try {
       await paintElement(el, style, alpha);
     } finally {
       close();
+    }
+    const name = el.getAttribute("data-pdf-field");
+    if (name !== null) markField(el, style, name, first);
+  }
+
+  /** The words drawn since `first` belong to the field `name` (an inner field keeps its own). */
+  function markField(el: Element, style: CSSStyleDeclaration, name: string, first: number): void {
+    if (!FIELD_NAME.test(name)) {
+      noteOnce("field-name", `data-pdf-field="${name.slice(0, 40)}" is not a valid field name (letters, digits, _ - .)`);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const px = (v: string) => parseFloat(v) || 0;
+    const left = px(style.borderLeftWidth) + px(style.paddingLeft);
+    const right = px(style.borderRightWidth) + px(style.paddingRight);
+    const top = px(style.borderTopWidth) + px(style.paddingTop);
+    const bottom = px(style.borderBottomWidth) + px(style.paddingBottom);
+    const rtl = style.direction === "rtl";
+    const a = style.textAlign;
+    const align: FieldAlign =
+      a === "center" || a === "-webkit-center"
+        ? "center"
+        : a === "right" || a === "-webkit-right" || (a === "end" && !rtl) || (a === "start" && rtl)
+          ? "right"
+          : "left";
+    const index = fields.length;
+    fields.push({
+      name,
+      x: r.left - ox + left,
+      y: r.top - oy + top,
+      w: Math.max(0, r.width - left - right),
+      h: Math.max(0, r.height - top - bottom),
+      align,
+    });
+    for (let i = first; i < prims.length; i++) {
+      const p = prims[i]!;
+      if (p.type === "text" && p.field === undefined) p.field = index;
+      else if (p.type === "image" && p.shadowOfText && p.field === undefined) p.field = index;
     }
   }
 
@@ -1978,6 +2042,7 @@ export async function analyzeLayout(
   }
 
   await visit(root, 1);
+  progress?.(1);
 
   const bottom = prims.reduce(
     (max, p) => (isScopePrim(p) ? max : Math.max(max, p.y + p.h)),
@@ -2012,6 +2077,7 @@ export async function analyzeLayout(
   return {
     prims,
     ...(options.tags ? { tags } : {}),
+    ...(fields.length ? { fields } : {}),
     avoid: uniqueAvoid,
     paragraphs,
     breaks,

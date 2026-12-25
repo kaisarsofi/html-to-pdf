@@ -10,6 +10,7 @@ import type { StructTag } from "./tagging.js";
 import type { PdfConfig } from "../config.js";
 import type { FontSource } from "./font-registry.js";
 import type {
+  FieldBox,
   Heading,
   Layout,
   Prim,
@@ -18,6 +19,7 @@ import type {
   TextPrim,
 } from "./layout-types.js";
 import type { AvoidBand } from "./page-breaker.js";
+import { FIELD_NAME } from "./layout-types.js";
 
 export const LAYOUT_FORMAT = "html-to-pdf/layout";
 export const LAYOUT_VERSION = 1;
@@ -84,6 +86,8 @@ export type PdfLayout = {
   headings: Heading[];
   /** structure elements of a tagged PDF (when extracted with `tagged: true`) */
   tags?: StructTag[];
+  /** elements marked `data-pdf-field`, whose text the server can set (`renderLayout({ fields })`) */
+  fields?: FieldBox[];
   notes: string[];
   /** found while measuring (fonts that cannot be embedded, blocked images) */
   warnings: string[];
@@ -131,6 +135,13 @@ export function base64ToBytes(base64: string): Uint8Array {
 }
 
 /** Decoded size of a base64 string, without decoding it. */
+/** PNG or JPEG, from an image's first bytes; null for anything else. */
+function imageKind(b: Uint8Array): "png" | "jpeg" | null {
+  if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpeg";
+  return null;
+}
+
 const base64Size = (s: string) =>
   Math.floor((s.length * 3) / 4) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0);
 
@@ -324,6 +335,7 @@ export function toLayout(wire: PdfLayout): Layout {
     anchors: wire.anchors,
     headings: wire.headings,
     ...(wire.tags ? { tags: wire.tags } : {}),
+    ...(wire.fields ? { fields: wire.fields } : {}),
   };
 }
 
@@ -343,8 +355,13 @@ export type LayoutLimits = {
   maxPages?: number;
   /** Document height in CSS px. Default 2,000,000. */
   maxHeight?: number;
-  /** Size of the layout JSON, once unpacked, when it is given as bytes. Default 150 MB. */
+  /** Size of the layout JSON, once unpacked, when it is given as bytes. Default 50 MB. */
   maxLayoutBytes?: number;
+  /**
+   * Pixels of all PNG images together, once decoded (a PNG is decoded to be embedded; a JPEG is
+   * not). A small PNG can claim to be 20000 × 20000 and take seconds to decode. Default 100 million.
+   */
+  maxImagePixels?: number;
 };
 
 export const DEFAULT_LIMITS: Required<LayoutLimits> = {
@@ -354,7 +371,8 @@ export const DEFAULT_LIMITS: Required<LayoutLimits> = {
   maxFonts: 64,
   maxPages: 1000,
   maxHeight: 2_000_000,
-  maxLayoutBytes: 150 * 1024 * 1024,
+  maxLayoutBytes: 50 * 1024 * 1024,
+  maxImagePixels: 100_000_000,
 };
 
 /** Thrown by `validateLayout` (and so by `renderLayout`) for a layout it will not render. */
@@ -389,6 +407,9 @@ const OPENERS: Record<string, string> = {
 };
 const CLOSERS = new Set(Object.values(OPENERS));
 const SAFE_LINK = /^(https?:|mailto:|tel:)/i;
+
+/** `key` is the object's own property: never `toString` or `__proto__` from its prototype. */
+const hasOwn = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -453,6 +474,19 @@ export function validateLayout(
     });
   }
 
+  // Fields: elements whose text the server sets. Names as in the browser; the boxes are numbers.
+  const fieldCount = Array.isArray(l.fields) ? l.fields.length : 0;
+  if (l.fields !== undefined) {
+    if (!Array.isArray(l.fields) || l.fields.length > 10000) fail('"fields" must be an array of at most 10000');
+    (l.fields as unknown[]).forEach((f0, i) => {
+      if (!isObject(f0)) fail(`field ${i} must be an object`);
+      const f = f0 as Record<string, unknown>;
+      if (typeof f.name !== "string" || !FIELD_NAME.test(f.name)) fail(`field ${i}: "name" must be letters, digits, _ - or .`);
+      if (!["x", "y", "w", "h"].every((k) => num(f[k]))) fail(`field ${i} needs numeric "x", "y", "w" and "h"`);
+      if (f.align !== "left" && f.align !== "center" && f.align !== "right") fail(`field ${i}: "align" must be left, center or right`);
+    });
+  }
+
   // Prims: known types, finite geometry, balanced scopes, safe links, bounded text.
   if (!Array.isArray(l.prims)) fail('"prims" must be an array');
   const prims = l.prims as unknown[];
@@ -513,19 +547,22 @@ export function validateLayout(
     }
     if (prim.tag !== undefined && (!Number.isInteger(prim.tag) || (prim.tag as number) < 0 || (prim.tag as number) >= tagCount))
       fail(`prim ${i}: "tag" must index "tags"`);
+    if (prim.field !== undefined && (!Number.isInteger(prim.field) || (prim.field as number) < 0 || (prim.field as number) >= fieldCount))
+      fail(`prim ${i}: "field" must index "fields"`);
+    if ("place" in prim) fail(`prim ${i}: "place" is set by the server only`);
     if (prim.type === "text") {
       if (typeof prim.text !== "string" || prim.text.length > 10000)
         fail(`prim ${i}: "text" must be a string of at most 10000 characters`);
       if (!Number.isInteger(prim.s) || (prim.s as number) < 0 || (prim.s as number) >= styles.length)
         fail(`prim ${i}: text "s" must index "styles"`);
       if (prim.alpha !== undefined && !num(prim.alpha)) fail(`prim ${i}: "alpha" must be a number`);
-      if (prim.rasterRef !== undefined && (typeof prim.rasterRef !== "string" || !(prim.rasterRef in images)))
+      if (prim.rasterRef !== undefined && (typeof prim.rasterRef !== "string" || !hasOwn(images, prim.rasterRef)))
         fail(`prim ${i}: text "rasterRef" is missing from "images"`);
       if ("raster" in prim) fail(`prim ${i}: a serialised text refers to its picture with "rasterRef"`);
     } else if (prim.type === "image") {
       if ("bytes" in prim || "src" in prim)
         fail(`prim ${i}: a serialised image refers to its bytes with "ref"`);
-      if (typeof prim.ref !== "string" || !(prim.ref in images))
+      if (typeof prim.ref !== "string" || !hasOwn(images, prim.ref))
         fail(`prim ${i}: image "ref" is missing from "images"`);
     } else if (prim.type === "link") {
       if (typeof prim.href !== "string" || prim.href.length > 4000)
@@ -565,10 +602,21 @@ export function validateLayout(
 
   // Resources, within size limits.
   let imageBytes = 0;
+  let pngPixels = 0;
   for (const [key, data] of Object.entries(images)) {
     if (typeof data !== "string") fail(`image "${key}" must be base64 text`);
     imageBytes += base64Size(data as string);
+    // The first 24 bytes say what it is and, for a PNG, its size.
+    const head = base64ToBytes((data as string).slice(0, 32));
+    const kind = imageKind(head);
+    if (!kind) fail(`image "${key}" is not a PNG or JPEG`);
+    if (kind === "png") {
+      const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+      pngPixels += view.getUint32(16) * view.getUint32(20);
+    }
   }
+  if (pngPixels > lim.maxImagePixels)
+    fail(`PNG images total ${pngPixels} pixels, more than the limit of ${lim.maxImagePixels}`);
   if (imageBytes > lim.maxImageBytes)
     fail(`images total ${imageBytes} bytes, more than the limit of ${lim.maxImageBytes}`);
   let fontBytesTotal = 0;
@@ -644,10 +692,51 @@ export function validateLayout(
   return l as unknown as PdfLayout;
 }
 
+/** The options a browser may ask for. Anything else in a layout's `config` is dropped, never used. */
+const LAYOUT_CONFIG_KEYS = ["page", "links", "metadata", "outline", "bundledFallbackFont", "tagged"] as const;
+const PAGE_KEYS = new Set([
+  "size", "mode", "maxHeight", "margin", "background", "header", "footer", "watermark",
+  "repeatTableHeaders", "keepHeadingsWithNext", "cssPageRule", "orphans", "widows",
+]);
+const METADATA_KEYS = new Set(["title", "author", "subject", "keywords", "creator", "language"]);
+
+/**
+ * Only the options a browser may choose, from a layout's `config`: page setup, links, outline,
+ * metadata, tagging. Never `protect`, fonts, or anything that reaches the network or the file
+ * system: those are the server's (`renderLayout({ config })`).
+ */
+export function browserConfig(config: LayoutConfig): LayoutConfig {
+  const out: Record<string, unknown> = {};
+  const c = config as Record<string, unknown>;
+  for (const key of LAYOUT_CONFIG_KEYS) if (hasOwn(c, key)) out[key] = c[key];
+  if (isObject(out.page)) {
+    out.page = Object.fromEntries(Object.entries(out.page).filter(([k]) => PAGE_KEYS.has(k)));
+  }
+  if (isObject(out.metadata)) {
+    out.metadata = Object.fromEntries(Object.entries(out.metadata).filter(([k]) => METADATA_KEYS.has(k)));
+  }
+  return out as LayoutConfig;
+}
+
 function validateConfig(config: unknown, fail: (m: string) => never): void {
   if (!isObject(config)) fail('"config" must be an object');
   const c = config as Record<string, unknown>;
   if (!finiteDeep(c, 6)) fail('"config" has a non-finite number or nests too deeply');
+  for (const key of ["links", "bundledFallbackFont", "tagged"]) {
+    if (c[key] !== undefined && typeof c[key] !== "boolean") fail(`"config.${key}" must be true or false`);
+  }
+  if (c.outline !== undefined && typeof c.outline !== "boolean" && !(num(c.outline) && (c.outline as number) >= 0 && (c.outline as number) <= 6))
+    fail('"config.outline" must be true, false or a heading level');
+  if (c.metadata !== undefined) {
+    if (!isObject(c.metadata)) fail('"config.metadata" must be an object');
+    for (const [k, v] of Object.entries(c.metadata as object)) {
+      if (!METADATA_KEYS.has(k)) continue;
+      const ok = k === "keywords"
+        ? Array.isArray(v) && v.length <= 100 && v.every((w) => typeof w === "string" && w.length <= 200)
+        : typeof v === "string" && v.length <= 1000;
+      if (!ok) fail(`"config.metadata.${k}" must be a short string`);
+    }
+  }
   const page = c.page;
   if (page === undefined) return;
   if (!isObject(page)) fail('"config.page" must be an object');
@@ -681,5 +770,14 @@ function validateConfig(config: unknown, fail: (m: string) => never): void {
       if (t.fontSize !== undefined && (!num(t.fontSize) || (t.fontSize as number) <= 0 || (t.fontSize as number) > 200))
         fail(`"config.page.${key}.fontSize" must be between 0 and 200`);
     } else fail(`"config.page.${key}" must be a string or an object`);
+  }
+  const wm = p.watermark;
+  if (typeof wm === "string") {
+    if (wm.length > 200) fail('"config.page.watermark" is too long');
+  } else if (wm !== undefined && wm !== null) {
+    if (!isObject(wm) || typeof wm.text !== "string" || wm.text.length > 200) fail('"config.page.watermark" needs a short "text"');
+    const w = wm as Record<string, unknown>;
+    if (w.fontSize !== undefined && (!num(w.fontSize) || (w.fontSize as number) <= 0 || (w.fontSize as number) > 1000)) fail('"config.page.watermark.fontSize" must be between 0 and 1000');
+    if (w.fontFamily !== undefined && (typeof w.fontFamily !== "string" || w.fontFamily.length > 200)) fail('"config.page.watermark.fontFamily" must be a short string');
   }
 }

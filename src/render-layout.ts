@@ -12,6 +12,7 @@ import {
 import type { FontSource } from "./core/font-registry.js";
 import { renderLayoutPdf } from "./core/render.js";
 import {
+  browserConfig,
   DEFAULT_LIMITS,
   deserializeFonts,
   toLayout,
@@ -19,6 +20,9 @@ import {
   type LayoutConfig,
   type LayoutLimits,
   type PdfLayout,
+  type WirePrim,
+  type WireTextPrim,
+  LayoutError,
 } from "./core/wire.js";
 import { loadBundledInter } from "./fonts/bundled.js";
 
@@ -41,7 +45,67 @@ export type RenderLayoutOptions = {
   fontkit?: unknown;
   /** Caps on what the layout may contain; see `DEFAULT_LIMITS`. */
   limits?: LayoutLimits;
+  /**
+   * Text the server writes itself, by `data-pdf-field` name: `{ total: '₹12,400', name: 'A. Khan' }`.
+   * Whatever the browser sent for these elements is thrown away, so a user who edits the page
+   * cannot change them. Each value is one line, aligned as the element's text was.
+   */
+  fields?: Record<string, string | number>;
+  /**
+   * Refuse a layout that lacks one of `fields` (a user may delete an element before it is
+   * measured). Default true.
+   */
+  requireFields?: boolean;
 };
+
+/**
+ * Replaces the words of each `data-pdf-field` element with the server's value: one word, at the
+ * field's first word's line, in its style, marked to be aligned in the element's box.
+ */
+export function applyFields(
+  wire: PdfLayout,
+  values: Record<string, string | number>,
+  require = true,
+): PdfLayout {
+  const boxes = wire.fields ?? [];
+  const wanted = new Map<string, string>();
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value !== "string" && typeof value !== "number") {
+      throw new LayoutError(`field "${name}" must be given a string or a number`);
+    }
+    const text = String(value).replace(/[\r\n\t]+/g, " ");
+    if (text.length > 10000) throw new LayoutError(`field "${name}" is longer than 10000 characters`);
+    wanted.set(name, text);
+  }
+  const found = new Set<string>();
+  const firstWord = new Map<number, number>();
+  const prims: WirePrim[] = [];
+  wire.prims.forEach((p) => {
+    const field = (p as { field?: number }).field;
+    const box = field !== undefined ? boxes[field] : undefined;
+    const text = box ? wanted.get(box.name) : undefined;
+    if (!box || text === undefined) {
+      prims.push(p);
+      return;
+    }
+    // The browser's picture of a word, or its shadow, would show the old text.
+    if (p.type !== "text") return;
+    found.add(box.name);
+    if (firstWord.has(field!)) return;
+    firstWord.set(field!, prims.length);
+    const { rasterRef: _picture, ...word } = p as WireTextPrim;
+    prims.push({ ...word, text, x: box.x, w: box.w, place: box.align } as WirePrim);
+  });
+  if (require) {
+    const missing = [...wanted.keys()].filter((name) => !found.has(name));
+    if (missing.length) {
+      throw new LayoutError(
+        `the page has no data-pdf-field element with text for ${missing.map((m) => `"${m}"`).join(", ")}`,
+      );
+    }
+  }
+  return { ...wire, prims };
+}
 
 function mergeConfig(
   base: LayoutConfig,
@@ -76,10 +140,11 @@ export async function renderLayout(
           limits.maxLayoutBytes ?? DEFAULT_LIMITS.maxLayoutBytes,
         )
       : input;
-  const wire = validateLayout(source, limits);
+  let wire = validateLayout(source, limits);
+  if (options.fields) wire = applyFields(wire, options.fields, options.requireFields !== false);
   const requested = options.ignoreLayoutConfig
     ? (options.config ?? {})
-    : mergeConfig(wire.config, options.config);
+    : mergeConfig(browserConfig(wire.config), options.config);
   const config: PdfConfig = {
     ...requested,
     layout: "preserve",

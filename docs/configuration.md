@@ -124,6 +124,7 @@ See [images.md](./images.md).
 | `links` | `true` | Make `http`, `mailto:` and `tel:` links clickable, and links to `#id` inside the document jump to that element's page. |
 | `outline` | `true` | A bookmark outline in the viewer's sidebar, built from `<h1>`–`<h3>`. A number sets the deepest level (`outline: 2` for `<h1>` and `<h2>`); `false` turns it off. |
 | `logWarnings` | `true` | Print `warnings` to the console. |
+| `onProgress` | — | `(done) => void`, called while the page is measured with the share done from 0 to 1, ending at 1. Measuring also pauses every 30 ms so the page stays responsive. |
 | `tagged` | `false` | A tagged, accessible PDF: headings, paragraphs, lists, tables and images with alt text are marked for screen readers; backgrounds, borders, headers, footers and watermarks are marked as decoration (PDF/UA, WCAG). About a fifth larger. |
 | `protect` | none | Password protection, AES-256: `{ userPassword?, ownerPassword?, permissions?: { print, copy, modify, annotate } }`. Without `userPassword` anyone can open it but the permissions apply. On a server, set it in `renderLayout`'s `config`, never in the browser. |
 | `flow.oversized` | `'scale'` | `'flow'` layout only: an image taller than a page is shrunk to fit (`'scale'`) or left to run off the page (`'overflow'`). |

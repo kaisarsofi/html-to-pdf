@@ -735,3 +735,43 @@ test('exporting the same page again draws the same text shadows and emoji', asyn
   assert.deepEqual(second, first);
   assert.deepEqual(third, first);
 });
+
+// ---- server-set fields and progress -------------------------------------------------------------
+
+test('data-pdf-field: the server writes the value, aligned as the page had it', async () => {
+  const html = doc(`<table><tr><td>Total</td>
+    <td style="text-align:right;width:300px" data-pdf-field="total">Rs 1 <b>(edited by user)</b></td></tr></table>
+    <p>Customer: <span data-pdf-field="customer">Mallory</span></p>`);
+  const page = await openPage(browser, '/feature.html', { html });
+  const json = await runInPage(page, async (lib) => JSON.stringify(await lib.extractLayout('#doc', { logWarnings: false })));
+  await page.context().close();
+  const layout = JSON.parse(json);
+  assert.deepEqual(layout.fields.map((f) => [f.name, f.align]), [['total', 'right'], ['customer', 'left']]);
+
+  const { bytes } = await renderLayout(json, { fields: { total: 'Rs 12,400.00', customer: 'Asha Khan' } });
+  const pdf = await inspectPdf(bytes);
+  const text = pdf.pages[0].text;
+  assert.match(text, /Rs 12,400\.00/);
+  assert.match(text, /Asha Khan/);
+  assert.doesNotMatch(text, /edited by user|Mallory/);
+  // Right-aligned: the value ends where the browser's own text in that cell ended.
+  const before = await inspectPdf((await renderLayout(json)).bytes);
+  const ends = (p, re) => Math.max(...p.items.filter((it) => re.test(it.str)).map((it) => it.x + it.width));
+  const was = ends(before.pages[0], /user\)/);
+  const now = ends(pdf.pages[0], /12,400/);
+  assert.ok(Math.abs(now - was) < 3, `value ends at ${now.toFixed(1)}pt, the cell's text ended at ${was.toFixed(1)}pt`);
+});
+
+test('onProgress: measuring a long page reports progress and ends at 1', async () => {
+  const rows = Array.from({ length: 3000 }, (_, i) => `<tr><td>Row ${i}</td><td>${i}</td></tr>`).join('');
+  const page = await openPage(browser, '/feature.html', { html: doc(`<table>${rows}</table>`) });
+  const seen = await runInPage(page, async (lib) => {
+    const values = [];
+    await lib.extractLayout('#doc', { logWarnings: false, onProgress: (d) => values.push(d) });
+    return values;
+  });
+  await page.context().close();
+  assert.ok(seen.length >= 2, `several reports (${seen.length})`);
+  assert.equal(seen[seen.length - 1], 1);
+  assert.ok(seen.every((v, i) => i === 0 || v >= seen[i - 1]), 'never goes back');
+});

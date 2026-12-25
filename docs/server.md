@@ -32,7 +32,18 @@ button.onclick = () => openPdf('#invoice', '/api/invoices/42/pdf');
 ```
 
 ```ts
-// Server: a Next.js route handler; the same in any framework that gives you the body's bytes
+// Server: the ready-made endpoint, in a Next.js route handler
+import { createPdfHandler } from '@kaisarsofi/html-to-pdf/server';
+
+export const POST = createPdfHandler();
+```
+
+That answers with the PDF itself. [The ready-made endpoint](#the-ready-made-endpoint) below stores it
+and answers a link instead, checks who is asking, and sets values the user must not change. To write
+the route yourself:
+
+```ts
+// Server: the same by hand; any framework that gives you the body's bytes
 import { LayoutError, storePdf } from '@kaisarsofi/html-to-pdf/server';
 
 export async function POST(request: Request) {
@@ -78,6 +89,75 @@ If a tab was blocked, `openPdf` still returns the link, so you can show it.
 | `acceptLayouts(fastify, maxBytes?)` | Lets Fastify, or NestJS on Fastify, receive layouts. Default limit 30 MB. |
 | `LAYOUT_CONTENT_TYPE` | What layouts are sent as, for a body parser: `express.raw({ type: LAYOUT_CONTENT_TYPE, limit: '30mb' })`. |
 
+### The ready-made endpoint
+
+`createPdfHandler(options)` gives a `(request: Request) => Promise<Response>` for runtimes with web
+requests (Next.js, Hono, Bun, Deno, Workers, Remix, SvelteKit, Astro). `nodePdfHandler(options)` gives
+a `(req, res)` handler for Express, Node's `http`, Fastify and NestJS. It reads the body itself, or
+uses one a parser already read (`express.raw`, Fastify after `acceptLayouts(app)`).
+
+```ts
+import { nodePdfHandler } from '@kaisarsofi/html-to-pdf/server';
+
+app.post('/api/invoices/:id/pdf', nodePdfHandler({
+  authorize: (req) => !!req.user,
+  options: async (req) => {
+    const invoice = await db.invoices.find(req.params.id);
+    return {
+      fields: { total: invoice.totalFormatted, customer: invoice.customerName },
+      config: { metadata: { title: `Invoice ${invoice.number}` } },
+    };
+  },
+  find: async (key) => bucket.linkIfExists(`invoices/${key}.pdf`),
+  save: async (pdf, { key }) => ({ url: await bucket.put(`invoices/${key}.pdf`, pdf.bytes) }),
+  onError: (error) => logger.error(error),
+}));
+```
+
+| Option | Default | Does |
+|---|---|---|
+| `authorize(request)` | everyone | Return false to answer `401`. Checked before the body is read. |
+| `options(request)` | `{}` | `renderLayout`'s options for this request: `fields`, `config` (footer, metadata, `protect`), `limits`, `fonts`. |
+| `save(pdf, { key, request })` | — | Store the PDF and return `{ url, … }`. The answer is that JSON instead of the PDF. |
+| `find(key, { request })` | — | The stored PDF for this key, to answer without writing it again. |
+| `filename` | `"document.pdf"` | The download's name when the PDF itself is sent back. A string or a function of the request. |
+| `maxBodyBytes` | 30 MB | Larger bodies get `413`. |
+| `concurrency` | 4 | PDFs written at once. |
+| `maxQueue` | 64 | Requests waiting for a turn; past it the answer is `503`. |
+| `onError(error, request)` | — | Told about every failure that isn't the client's fault. The client only sees `500 "The PDF could not be made."`. |
+
+The answers: `200` with the PDF (`application/pdf`, an `x-pdf-pages` header) or your `save` JSON; `400`
+for a body that isn't a valid layout or lacks a required field; `401`; `405` for a method other than
+POST; `413`; `503`; `500`. Every error answers `{ "error": "…" }`. `key` is a SHA-256 of the body, the
+`fields`, the `config` and the package version, so two different documents never share a stored file.
+
+For a framework neither form fits, `createPdfResponder(options)` gives `respond(bodyBytes, request)`,
+returning `{ status, headers, body }` to send however you like.
+
+### Values only the server decides
+
+Mark an element with `data-pdf-field="name"` (letters, digits, `_`, `-`, `.`) and pass
+`fields: { name: value }` to `renderLayout`, `storePdf` or the handler's `options`:
+
+```html
+<td data-pdf-field="total" style="text-align: right">₹12,400.00</td>
+```
+
+```ts
+await renderLayout(body, { fields: { total: invoice.totalFormatted } });
+```
+
+- The words the browser sent for that element, including its pictures of them (emoji, text
+  shadows), are dropped. The value is drawn as one line in the style of the element's first word,
+  aligned in the element's content box as its `text-align` says, and shrunk to as little as 60%
+  if it would not fit.
+- A field you pass that the page doesn't have, because someone removed it, throws `LayoutError`
+  (`400` from the handler). Pass `requireFields: false` to allow it.
+- An element may appear more than once (a total in the summary and in the table); each copy gets the value.
+- A field inside another field belongs to the inner one.
+
+Fields make the values you name right. The rest of the page is still what the user's browser drew.
+
 **About `storePdf`:**
 
 - The key covers the page, `title` and this package's version. If you also vary `config` or `fonts` between
@@ -94,7 +174,7 @@ took 4–182 ms each in Node 22 on an Apple-silicon laptop. Their layouts were 2
 can supply instead: see `fonts` below). A 5000-row table is 4.4 MB of JSON and 308 KB packed.
 
 `renderLayout` takes the request body's bytes as they are, packed or not.
-Unpacking stops at `limits.maxLayoutBytes` (150 MB), so a small upload cannot expand without limit.
+Unpacking stops at `limits.maxLayoutBytes` (50 MB), so a small upload cannot expand without limit.
 On Node the PDF is compressed with Node's own zlib, which is several times faster. A font file is
 parsed once and kept (up to 64 MB of them, the longest unused dropped first), so later PDFs in the
 same font are written faster.
@@ -120,21 +200,32 @@ A layout arrives from a client, so treat it like any other request body:
   version this package cannot read. Call `validateLayout()` yourself to reject a request earlier.
 - **It cannot make your server fetch anything.** Images must arrive as bytes; an image URL is
   refused. Font URLs are ignored. That closes off server-side request forgery.
+- **It cannot choose the server's options.** Only `page` (size, margins, header, footer,
+  watermark, break rules), `links`, `outline`, `metadata`, `tagged` and `bundledFallbackFont` are
+  read from the layout's `config`; anything else in it, such as `protect` or `fonts`, is dropped.
+  `browserConfig(layout.config)` shows what is kept.
+- **Images are PNG or JPEG**, checked by their first bytes, and PNGs together may decode to at most
+  `limits.maxImagePixels` (100 million): a few KB of PNG can claim to be 20000 × 20000 pixels and
+  take seconds to decode.
+- **Names are looked up as the layout's own.** A reference to `constructor` or `__proto__` is
+  refused like any other missing one.
 - **Links are limited** to `http`, `https`, `mailto` and `tel`. A `javascript:` link is refused.
-- **Size is capped.** Defaults are 200,000 drawing operations, 50 MB of images, 30 MB of fonts and
-  1,000 pages. Change them with `limits`:
+- **Size is capped.** Defaults are 200,000 drawing operations, 50 MB of images, 30 MB of fonts,
+  50 MB of unpacked layout and 1,000 pages. Change them with `limits`:
 
   ```ts
   await renderLayout(body, { limits: { maxPages: 50, maxImageBytes: 10_000_000 } });
   ```
 
-  Also cap the request body itself in your framework: `acceptLayouts` does it on Fastify, and
-  `express.raw`'s `limit` on Express.
-- **The content is whatever the client says.** The layout is the client's own rendering of the
-  page. Anyone who can call your endpoint can make it write a PDF that says anything. If the
-  document must be authoritative, such as an invoice you will rely on later, render it from your
-  own data on the server with `pdfFromPage()` below, and keep `renderLayout` for documents the
-  user is creating for themselves.
+  Also cap the request body itself: the handler does (`maxBodyBytes`), as do `acceptLayouts` on
+  Fastify and `express.raw`'s `limit` on Express. The handler also writes at most `concurrency`
+  PDFs at once, so a burst of requests queues instead of exhausting memory.
+- **The content is whatever the client says, except fields.** The layout is the client's own
+  rendering of the page; anyone who can call your endpoint can make it write a PDF that says
+  anything. Put the route behind your login (`authorize`), and put every value you will rely on
+  later — a total, a name, a date — in a [field](#values-only-the-server-decides) or in the
+  server-set header, footer or watermark. For a document that must be entirely your own, render
+  it from your own data with `pdfFromPage()` below.
 
 ### What the server can override
 

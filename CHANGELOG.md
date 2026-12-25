@@ -8,6 +8,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A ready-made server endpoint.** `createPdfHandler()` (web `Request` → `Response`: Next.js, Hono,
+  Bun, Deno, Workers) and `nodePdfHandler()` (Express, Node's http, Fastify, NestJS) receive the
+  measured page, write the PDF and answer it, or store it and answer a link (`save`, `find`). With
+  `authorize`, per-request `options`, a body limit, a concurrency limit with a queue (`503` past it),
+  and errors that never reveal the server's details. `createPdfResponder()` for any other framework.
+- **Values only the server decides.** Elements marked `data-pdf-field="name"` have their text
+  replaced by the server's `fields: { name: value }`, aligned as the element's text was. A layout
+  that lacks a required field is refused, so a user cannot edit a price or a name before sending.
+- `onProgress` reports how much of the page has been measured, and measuring now pauses every 30 ms
+  so a long page stays responsive.
+
+### Security
+
+- A layout's `config` can no longer set server-only options: only page setup, links, outline,
+  metadata, tagging and the bundled fallback font are read from it (`browserConfig`). Before, a
+  client could send `protect` and have the server lock the PDF with the client's password.
+- Image and picture references are looked up as the layout's own keys only, so `constructor` or
+  `__proto__` is a `400`, not a crash.
+- Images must be PNG or JPEG, and PNGs together may decode to at most `limits.maxImagePixels`
+  (100 million) pixels: a 1 MB PNG claiming 20000 × 20000 pixels took 7 s to decode.
+- `limits.maxLayoutBytes` defaults to 50 MB (was 150 MB).
+
 - **PDFs written on a server, without a browser there.** `extractLayout()` measures an element in
   the browser and returns its layout as JSON, with the images and fonts it needs inside.
   `renderLayout()` from the new `@kaisarsofi/html-to-pdf/server` entry point writes the PDF from

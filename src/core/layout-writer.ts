@@ -68,7 +68,7 @@ import {
   type Matrix2D,
   type Radii,
 } from "./layout-math.js";
-import type { Layout, Prim, RepeatBand } from "./layout-types.js";
+import type { Layout, Prim, RepeatBand, TextPrim } from "./layout-types.js";
 import { drawRunText } from "./text-draw.js";
 import { createHiddenText } from "./hidden-text.js";
 import { nativeDeflate, useDeflate, useDeflateForStreams } from "./deflate.js";
@@ -211,6 +211,30 @@ export async function writeLayoutPdf(
   if (deflate) useDeflateForStreams(pdfDoc, deflate);
 
   const fonts = createRegistry(pdfDoc, options);
+
+  /**
+   * A field's value from the server: at its natural width, aligned in the field's box as the
+   * element's text was, and made smaller (to 60% at most) when it would not fit.
+   */
+  const placeField = (p: TextPrim): TextPrim => {
+    const size = p.style.fontSizePt * fs;
+    let width: number;
+    try {
+      width = fonts.resolve(p.style).widthOfTextAtSize(p.text, size);
+    } catch {
+      width = p.text.length * size * 0.5;
+    }
+    width = (width + p.style.letterSpacingPt * fs * [...p.text].length) / k;
+    let style = p.style;
+    if (p.w > 0 && width > p.w) {
+      const ratio = Math.max(0.6, p.w / width);
+      style = { ...style, fontSizePt: style.fontSizePt * ratio, letterSpacingPt: style.letterSpacingPt * ratio };
+      width *= ratio;
+    }
+    const x = p.place === "right" ? p.x + p.w - width : p.place === "center" ? p.x + (p.w - width) / 2 : p.x;
+    return { ...p, style, x, w: width };
+  };
+  const placed = (p: Prim): Prim => (p.type === "text" && p.place ? placeField(p) : p);
   const textPrims = layout.prims.filter(
     (p): p is Extract<Prim, { type: "text" }> => p.type === "text",
   );
@@ -513,7 +537,7 @@ export async function writeLayoutPdf(
     const transforms: Matrix2D[] = [];
 
     for (let index = 0; index < prims.length; index++) {
-      const p = prims[index]!;
+      const p = placed(prims[index]!);
       // Not a scope, and not on this page: skipped before anything else (the common case on a
       // long document, so nothing is allocated for it).
       if (!isScope(p) && (extBottom[index]! <= top + 0.01 || extTop[index]! >= bottom - 0.01)) continue;
@@ -956,7 +980,7 @@ export async function writeLayoutPdf(
         } else drawRunText(page, fonts, run, X(p.x), Y(p.baseline), {
           opacity: alpha,
           letterSpacingPt: p.style.letterSpacingPt * fs,
-          targetWidthPt: p.w * k,
+          ...(p.place ? {} : { targetWidthPt: p.w * k }),
           ...(p.style.stroke ? { stroke: { widthPt: p.style.stroke.w * k, color: p.style.stroke.color } } : {}),
           ...(p.style.smallCaps ? { smallCaps: p.style.smallCaps } : {}),
         });
@@ -1089,8 +1113,10 @@ export async function writeLayoutPdf(
 
   // Links to a place inside the document.
   for (const link of internalLinks) {
-    const y = layout.anchors?.[link.dest];
-    if (y === undefined) continue;
+    const anchors = layout.anchors ?? {};
+    // Own ids only: a link to "constructor" must not find Object's.
+    const y = Object.prototype.hasOwnProperty.call(anchors, link.dest) ? anchors[link.dest] : undefined;
+    if (typeof y !== "number") continue;
     const annotation = pdfDoc.context.obj({
       Type: "Annot",
       Subtype: "Link",

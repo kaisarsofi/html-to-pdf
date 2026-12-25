@@ -11,7 +11,15 @@
  * functions and edge runtimes.
  */
 
-export { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
+export { renderLayout, applyFields, type RenderLayoutOptions } from "./render-layout.js";
+export {
+  createPdfHandler,
+  nodePdfHandler,
+  createPdfResponder,
+  type PdfHandlerOptions,
+  type PdfAnswer,
+  type StoredPdf,
+} from "./handler.js";
 export {
   acceptLayouts,
   pdfFileName,
@@ -35,6 +43,7 @@ export {
   type WirePrim,
   type WireBand,
   type WireTextPrim,
+  browserConfig,
 } from "./core/wire.js";
 export { PAGE_SIZES } from "./config.js";
 export type {
