@@ -1,5 +1,7 @@
 # Limits
 
+[Docs](./README.md) › Limits
+
 Every limit has a safe default, and you can raise it, lower it, or switch it off with `Infinity`. They
 protect the server that writes the PDF, so they are set there: nothing a browser sends can change them.
 
@@ -18,6 +20,13 @@ the message names the limit to raise:
 ```
 html-to-pdf: invalid layout: drawing operations: 240112, more than the limit of 200000; raise limits.maxPrims
 ```
+
+**On this page:** [limits](#limits) ·
+[The endpoint](#the-endpoint) ·
+[Lite](#lite) ·
+[In the browser](#in-the-browser) ·
+[Examples](#examples) ·
+[What cannot be raised](#what-cannot-be-raised)
 
 ## `limits`
 

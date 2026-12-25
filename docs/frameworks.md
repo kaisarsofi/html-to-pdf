@@ -1,5 +1,7 @@
 # Using it with a framework
 
+[Docs](./README.md) › Frameworks
+
 Measuring a page needs the browser, so every setup below is the same idea: call it from an event
 handler, on an element that is already on screen. For whole tasks (store, email, WhatsApp), see
 [recipes.md](./recipes.md).

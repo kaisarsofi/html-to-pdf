@@ -1,5 +1,7 @@
 # How it works
 
+[Docs](./README.md) › How it works
+
 Most browser HTML-to-PDF tools take one of two routes, and both have a characteristic
 failure:
 

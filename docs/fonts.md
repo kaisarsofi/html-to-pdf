@@ -1,5 +1,7 @@
 # Fonts
 
+[Docs](./README.md) › Fonts
+
 By default (`fonts: 'auto'`) the package reads the page's own `@font-face` rules and embeds
 the files it can, so the PDF uses the typeface the reader sees.
 

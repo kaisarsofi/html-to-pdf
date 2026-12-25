@@ -1,5 +1,7 @@
 # PDFs on a server
 
+[Docs](./README.md) › Server
+
 The library makes a PDF in two halves:
 
 1. **Measure**: read where the browser put every word, box and image. This needs a real layout
@@ -21,6 +23,11 @@ end, for invoices and the like. It has its own, smaller layout engine; the rest 
 exact copies.
 
 All three above produce the same PDF because the writing code is the same in each.
+
+**On this page:** [A user clicks: the browser measures, the server writes](#a-user-clicks-the-browser-measures-the-server-writes) ·
+[Your server starts it: a headless page measures](#your-server-starts-it-a-headless-page-measures) ·
+[Only storing the file](#only-storing-the-file) ·
+[The layout format](#the-layout-format)
 
 ## A user clicks: the browser measures, the server writes
 

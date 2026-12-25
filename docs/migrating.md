@@ -1,5 +1,7 @@
 # Migrating
 
+[Docs](./README.md) › Migrating
+
 ## From html2pdf.js
 
 html2pdf.js takes a picture of the element and slices it into pages. This package draws the
@@ -43,9 +45,26 @@ await downloadPdf(element, 'invoice.pdf', { page: { margin: 28 } }); // 10 mm = 
 | `data-html2canvas-ignore` | `data-pdf-hide` |
 
 What changes in the output: text can be selected, searched and read aloud; files are typically
-8–60 times smaller (see [comparison.md](./comparison.md)); and pages break between lines, so
-there is no line sliced in half at the bottom of a page. Fonts are embedded as fonts, so a
-web font has to be a static TTF, OTF or WOFF file to be used exactly (see [fonts.md](./fonts.md)).
+9–150 times smaller (see [comparison.md](./comparison.md)); and pages break between lines, so
+there is no line sliced in half at the bottom of a page. Web fonts are embedded as fonts, WOFF2 and
+variable ones included (see [fonts.md](./fonts.md)).
+
+## From jsPDF's `html()`
+
+```js
+// Before
+const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+await doc.html(element, { margin: 36, width: 523, windowWidth: 820, autoPaging: 'text' });
+doc.save('invoice.pdf');
+
+// After
+import { downloadPdf } from '@kaisarsofi/html-to-pdf';
+await downloadPdf(element, 'invoice.pdf', { page: { margin: 36 } });
+```
+
+`width` and `windowWidth` are not needed: the element is laid out at desktop width and fitted to the page. Fonts
+need no converting or `addFont`: the page's own `@font-face` files are used. To keep drawing with jsPDF's own
+`text()` and `rect()`, stay with jsPDF: this package copies a page and has no drawing commands.
 
 ## From Puppeteer or Playwright `page.pdf()`
 
@@ -95,7 +114,7 @@ const { bytes } = await pdfFromPage(page, {
 | `preferCSSPageSize: true` | The default: CSS `@page` size and margins are used unless the config sets them |
 | `scale` | `render.contentWidth`: the width the element is laid out at before it is fitted to the page |
 | `outline: true` | The default: headings become bookmarks (`outline`) |
-| `tagged: true` | Not yet (see the [roadmap](../ROADMAP.md)) |
+| `tagged: true` | `tagged: true` |
 
 The layout differs on purpose: `page.pdf()` uses the print stylesheet at the paper's width, while
 this package copies the screen layout at desktop width and fits it to the page. To get a narrower,

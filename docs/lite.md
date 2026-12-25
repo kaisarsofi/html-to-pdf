@@ -1,5 +1,7 @@
 # Lite: HTML to PDF with no browser at all
 
+[Docs](./README.md) › Lite
+
 `@kaisarsofi/html-to-pdf/lite` turns HTML and everyday CSS into a PDF on a server. No headless Chrome,
 no user's browser, no native module, no network. It is for documents you write yourself: invoices,
 quotes, statements, receipts, itineraries, letters. Tables, flexbox, grid, gradients, shadows and SVG
@@ -27,6 +29,14 @@ Works in Node 18+, Bun, Deno, serverless functions and edge runtimes.
 **Lite or full?** Lite knows the part of CSS listed below and nothing else. If the page already
 exists in a browser, or needs positioned elements, transforms or JavaScript charts, use
 [the full mode](./server.md): it copies what the browser shows.
+
+**On this page:** [In an endpoint](#in-an-endpoint) ·
+[Options](#options) ·
+[Templates](#templates) ·
+[What it supports](#what-it-supports) ·
+[Fonts](#fonts) ·
+[Security](#security) ·
+[How close is it to a browser?](#how-close-is-it-to-a-browser)
 
 ## In an endpoint
 

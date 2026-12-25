@@ -1,5 +1,7 @@
 # Recipes
 
+[Docs](./README.md) › Recipes
+
 Complete setups for common jobs. Each one is all the code you need.
 
 | I want to… | Recipe |

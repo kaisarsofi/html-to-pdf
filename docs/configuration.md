@@ -1,5 +1,7 @@
 # Configuration
 
+[Docs](./README.md) › Configuration
+
 Every option is optional. `downloadPdf(element)` with no config produces an exact copy of
 the element's desktop layout across A4 pages, broken where no line, row or card is crossing.
 
@@ -11,6 +13,18 @@ await downloadPdf(element, 'quote.pdf', {
   images: { pixelRatio: 2, quality: 0.95 },
 });
 ```
+
+**On this page:** [Layout](#layout) ·
+[Pages](#pages) ·
+[Rendering](#rendering) ·
+[Fonts](#fonts) ·
+[Images](#images) ·
+[Other](#other) ·
+[Document properties](#document-properties) ·
+[Markup hooks](#markup-hooks) ·
+[Result](#result) ·
+[Downloads](#downloads) ·
+[On a server](#on-a-server)
 
 ## Layout
 

@@ -1,5 +1,7 @@
 # Troubleshooting
 
+[Docs](./README.md) › Troubleshooting
+
 ## The text is not in my font
 
 The PDF embeds the fonts the page declares with `@font-face` (TTF, OTF, WOFF, WOFF2, variable
@@ -7,6 +9,23 @@ or not). If text still comes out in Helvetica, the rule could not be read: it is
 stylesheet on another origin (Google Fonts) loaded without `crossorigin`. Add
 `crossorigin="anonymous"` to the `<link>`, or pass the font in `fonts`. See
 [fonts.md](./fonts.md).
+
+**On this page:** [The text is not in my font](#the-text-is-not-in-my-font) ·
+[Some words are pictures](#some-words-are-pictures) ·
+[Some images are missing](#some-images-are-missing) ·
+[The PDF does not look like my screen](#the-pdf-does-not-look-like-my-screen) ·
+[An iframe or a WebGL canvas is blank](#an-iframe-or-a-webgl-canvas-is-blank) ·
+["The element has no size"](#the-element-has-no-size) ·
+[I want one long page instead of A4 pages](#i-want-one-long-page-instead-of-a4-pages) ·
+[A very long continuous PDF scrolls jerkily](#a-very-long-continuous-pdf-scrolls-jerkily) ·
+[It fails during server-side rendering](#it-fails-during-server-side-rendering) ·
+[The server says "invalid layout"](#the-server-says-invalid-layout) ·
+[The stored PDF is an old one](#the-stored-pdf-is-an-old-one) ·
+[The server answers 413 or 415](#the-server-answers-413-or-415) ·
+[The new tab does not open](#the-new-tab-does-not-open) ·
+[A heading or table header ended up alone at the bottom of a page](#a-heading-or-table-header-ended-up-alone-at-the-bottom-of-a-page) ·
+[Buttons and toolbars appear in the PDF](#buttons-and-toolbars-appear-in-the-pdf) ·
+[On an iPhone the PDF opens in a preview instead of downloading](#on-an-iphone-the-pdf-opens-in-a-preview-instead-of-downloading)
 
 ## Some words are pictures
 
