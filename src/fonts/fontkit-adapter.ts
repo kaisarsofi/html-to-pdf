@@ -276,6 +276,42 @@ function reencodeSubsets(font: FontkitFont): void {
   };
 }
 
+type StepContext = { prev: number; next: number | string; done: boolean; stop(): void };
+
+/**
+ * fontkit's shaper for Devanagari and other Indic, Khmer and Tibetan scripts was compiled from a
+ * generator and expects a global `regeneratorRuntime`, which it does not ship: without one, that text
+ * throws. This is the part of it that the shaper uses. It is a global only while fontkit shapes.
+ */
+const generatorRuntime = {
+  mark: <T>(fn: T): T => fn,
+  wrap(step: (context: StepContext) => unknown) {
+    const context: StepContext = { prev: 0, next: 0, done: false, stop: () => void (context.done = true) };
+    const iterator = {
+      next() {
+        const value = context.done ? undefined : step(context);
+        return { value, done: context.done };
+      },
+      [Symbol.iterator]: () => iterator,
+    };
+    return iterator;
+  },
+};
+
+function withGeneratorRuntime<T>(run: () => T): T {
+  const scope = globalThis as { regeneratorRuntime?: unknown };
+  if (scope.regeneratorRuntime) return run();
+  scope.regeneratorRuntime = generatorRuntime;
+  try {
+    return run();
+  } finally {
+    delete scope.regeneratorRuntime;
+  }
+}
+
+/** Scripts whose shaping needs it: the Indic blocks to Myanmar, Khmer, and the later Brahmic ones. */
+const NEEDS_GENERATOR = /[\u0900-\u109F\u1700-\u18AF\u1900-\u1CFF\uA800-\uABFF]|[\u{11000}-\u{11FFF}]/u;
+
 /** Words remembered per font, and the longest text worth remembering. */
 const MAX_SHAPED = 1000;
 const MAX_SHAPED_LENGTH = 64;
@@ -286,7 +322,9 @@ const MAX_SHAPED_LENGTH = 64;
  * text, so each word is shaped once.
  */
 function rememberShaping(font: FontkitFont): void {
-  const shape = font.layout.bind(font);
+  const layout = font.layout.bind(font);
+  const shape: typeof layout = (text, ...rest) =>
+    NEEDS_GENERATOR.test(text) ? withGeneratorRuntime(() => layout(text, ...rest)) : layout(text, ...rest);
   const shaped = createLru<string, unknown>(MAX_SHAPED);
   font.layout = (text, ...rest) => {
     if (text.length > MAX_SHAPED_LENGTH || rest.some((r) => r !== undefined))

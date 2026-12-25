@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **HTML to PDF with no browser at all.** `htmlToPdf(html, { data })` from the new
+  `@kaisarsofi/html-to-pdf/lite` entry point lays out HTML and simple CSS itself: text, lists,
+  tables, flexbox, images, `@page`, page breaks. For invoices, quotes, statements and itineraries made
+  on a server. With `{{ }}` templates, four examples, and `warnings` for what it does not support. Its
+  layout is tested word by word against Chrome's. See [docs/lite.md](./docs/lite.md).
 - **A ready-made server endpoint.** `createPdfHandler()` (web `Request` → `Response`: Next.js, Hono,
   Bun, Deno, Workers) and `nodePdfHandler()` (Express, Node's http, Fastify, NestJS) receive the
   measured page, write the PDF and answer it, or store it and answer a link (`save`, `find`). With
@@ -134,6 +139,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Text in Devanagari and other Indic scripts, Khmer and Myanmar no longer throws `regeneratorRuntime
+  is not defined` when an embedded font draws it.
 - **Text shadows were missing from the second export on.** The canvas that draws them (and words no
   font has, such as emoji) was kept from the first export's copy of the page, which is gone by then.
 - **A letter could vanish from the PDF with a variable web font.** fontkit writes a glyph's

@@ -16,7 +16,11 @@ PDF can be written on your server. Pick by who starts the PDF:
 | Your server (cron, webhook, email) | `pdfFromPage()` with a Playwright or Puppeteer page | Yes, for measuring only | Exactly what `generatePdf` makes |
 | A user, and you only need to store the file | `generatePdf()` in their browser, then upload the bytes to a pre-signed URL | No | The same; your server never touches it |
 
-All three produce the same PDF because the writing code is the same in each.
+There is also [lite](./lite.md): HTML and simple CSS to PDF on the server with no browser at either
+end, for invoices and the like. It has its own, smaller layout engine; the rest of this page is about
+exact copies.
+
+All three above produce the same PDF because the writing code is the same in each.
 
 ## A user clicks: the browser measures, the server writes
 

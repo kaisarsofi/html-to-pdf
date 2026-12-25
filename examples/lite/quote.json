@@ -1,0 +1,10 @@
+{
+  "number": "Q-118", "customer": "Contoso Gardens", "validUntil": "30 April 2026",
+  "intro": "Thank you for showing us round the site. This quote covers design, materials and labour for the front garden, as discussed. Prices include VAT and removal of the old paving.",
+  "options": [
+    { "name": "Essential", "price": "£3,950", "includes": ["New gravel path", "Four raised beds", "One season of plants"] },
+    { "name": "Complete", "best": true, "price": "£6,200", "includes": ["Sandstone path and patio", "Six raised beds with irrigation", "Lighting", "Two years of aftercare visits"] },
+    { "name": "Planting only", "price": "£1,480", "includes": ["Soil preparation", "Plants and mulch"] }
+  ],
+  "terms": ["A 30% deposit confirms the booking; the balance is due on completion.", "Work starts within six weeks of the deposit, weather permitting.", "Changes to the design after work has started are quoted separately and agreed in writing before they are carried out."]
+}

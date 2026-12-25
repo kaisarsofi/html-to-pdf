@@ -1,7 +1,7 @@
 {
   "name": "@kaisarsofi/html-to-pdf",
   "version": "0.5.0",
-  "description": "HTML to PDF that copies your page exactly: a real vector PDF with selectable text, your fonts, backgrounds, gradients, images and links, paged without cutting a line, row or card. Runs in the browser with no setup; the browser can measure while your server (Node, serverless or edge) writes the PDF, with no headless Chrome to run.",
+  "description": "HTML to PDF that copies your page exactly: a real vector PDF with selectable text, your fonts, backgrounds, gradients, images and links, paged without cutting a line, row or card. Runs in the browser with no setup; the browser can measure while your server (Node, serverless or edge) writes the PDF, with no headless Chrome to run. A lite mode turns invoice-style HTML into PDF on a server with no browser at all.",
   "keywords": [
     "pdf",
     "html-to-pdf",
@@ -53,6 +53,10 @@
     "./server": {
       "types": "./dist/server.d.ts",
       "default": "./dist/server.js"
+    },
+    "./lite": {
+      "types": "./dist/lite.d.ts",
+      "default": "./dist/lite.js"
     },
     "./headless": {
       "types": "./dist/headless/index.d.ts",

@@ -1,0 +1,132 @@
+# Lite: HTML to PDF with no browser at all
+
+`@kaisarsofi/html-to-pdf/lite` turns HTML and simple CSS into a PDF on a server. No headless Chrome,
+no user's browser, no native module, no network. It is for documents you write yourself: invoices,
+quotes, statements, receipts, itineraries, letters.
+
+```ts
+import { htmlToPdf } from '@kaisarsofi/html-to-pdf/lite';
+
+const { bytes, pageCount, warnings } = await htmlToPdf(
+  `<h1>Invoice {{number}}</h1>
+   <p>For {{customer}}</p>
+   <table style="width:100%">
+     {{#each items}}<tr><td>{{name}}</td><td align="right">{{price}}</td></tr>{{/each}}
+   </table>`,
+  {
+    data: { number: 42, customer: 'Asha Khan', items: [{ name: 'Design', price: '₹12,400' }] },
+    page: { size: 'A4', margin: 40, footer: 'Page {page} of {pages}' },
+  },
+);
+```
+
+`bytes` is a `Uint8Array`: write it to a file, upload it, attach it to an email, or answer with it.
+Works in Node 18+, Bun, Deno, serverless functions and edge runtimes.
+
+**Lite or full?** Lite knows the part of CSS listed below and nothing else. If the page already
+exists in a browser, or needs grid, SVG, gradients or shadows, use [the full mode](./server.md): it
+copies what the browser shows.
+
+## In an endpoint
+
+```ts
+// Next.js: app/api/invoice/[id]/route.ts
+import { readFile } from 'node:fs/promises';
+import { htmlToPdf } from '@kaisarsofi/html-to-pdf/lite';
+
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const invoice = await loadInvoice((await params).id, req); // your code: check who may read it
+  const html = await readFile('templates/invoice.html', 'utf8');
+  const { bytes } = await htmlToPdf(html, { data: invoice });
+  return new Response(bytes, { headers: { 'content-type': 'application/pdf' } });
+}
+```
+
+```ts
+// Express
+app.get('/invoice/:id', async (req, res) => {
+  const { bytes } = await htmlToPdf(template, { data: await loadInvoice(req.params.id) });
+  res.type('application/pdf').send(Buffer.from(bytes));
+});
+```
+
+Four templates to start from, each with sample data, are in
+[examples/lite](../examples/lite): invoice, quote, statement and itinerary.
+
+## Options
+
+| Option | |
+|---|---|
+| `data` | Fills `{{ }}` in the HTML (below). Without it, `{{` is ordinary text |
+| `css` | More CSS, after the document's own `<style>` |
+| `images` | Images by `src`: `{ 'logo.png': bytes }`, or `async (src) => bytes` |
+| `fonts`, `fallbackFonts` | `[{ family, bytes, weight?, style? }]`: TTF, OTF, WOFF or WOFF2, static or variable |
+| `page` | Size, margins, header, footer and page numbers, as [everywhere else](./configuration.md) |
+| `metadata`, `links`, `outline`, `tagged`, `protect` | As everywhere else |
+| `maxPages` | Refuses longer documents. Default 1000 |
+
+`@page { size: A5; margin: 15mm }` in the CSS sets the page when `page` does not. The left margin is
+used on both sides.
+
+## Templates
+
+| | |
+|---|---|
+| `{{name}}`, `{{customer.address.city}}` | A value, HTML-escaped. Missing values are empty |
+| `{{{html}}}` | A value as HTML. Only for HTML you trust |
+| `{{#each items}} … {{/each}}` | Repeats. Inside: the item's fields, `{{this}}`, `{{@number}}` (from 1), `{{@index}}` (from 0), `{{../total}}` |
+| `{{#if paid}} … {{else}} … {{/if}}`, `{{#unless}}` | Zero, empty text and empty lists count as no |
+
+Values are printed as given, so format money and dates first. Any other template engine, or React's
+`renderToStaticMarkup`, works too: pass its HTML and leave `data` out.
+
+## What it supports
+
+| | |
+|---|---|
+| **HTML** | Headings, paragraphs, `div` and the sectioning elements, `span`, `b` `i` `u` `s` `small` `sub` `sup` `code` `mark`, links, lists (nested, numbered, `start`), `dl`, `blockquote`, `pre`, `hr`, `br`, tables, `img`, `center`, and the old table attributes (`width`, `align`, `valign`, `bgcolor`, `cellpadding`, `border`) |
+| **Selectors** | Tag, class, id, attribute; descendant, `>`, `+`, `~`; `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, `:first-of-type`, `:last-of-type`, `:nth-of-type()`, `:empty`, `:not()`, `:root`. Specificity, `!important`, variables, `calc()`, `@media print` |
+| **Text** | `font-family` `-size` `-weight` `-style`, small caps, `color`, `line-height`, `letter-spacing`, `word-spacing`, `text-align` (with justify), `text-indent`, `text-transform`, `text-decoration`, `white-space`, `vertical-align` |
+| **Boxes** | `margin` (with collapsing and `auto`), `padding`, `border`, `border-radius`, `background-color`, `width`, `height`, `min-` and `max-`, `box-sizing`, `opacity`, `display: block`, `inline-block`, `none` |
+| **Tables** | Column widths from the content, in px or in %; `colspan`, `rowspan`, `border-collapse`, `border-spacing`, `vertical-align`, `caption`; `thead` repeats on every page |
+| **Flexbox** | Rows and columns, `gap`, `flex-grow` `-shrink` `-basis`, wrapping, `justify-content`, `align-items`, `align-self`, `order`, `margin: auto` |
+| **Pages** | `@page` size and margins, `break-before`, `break-after`, `break-inside: avoid`. Lines, short rows and images are never cut; a heading stays with what follows it |
+| **Images** | PNG and JPEG, with `object-fit` and rounded corners |
+| **Units** | px, pt, pc, mm, cm, in, em, rem, % |
+
+**Not supported:** grid, floats, positioning, transforms, shadows, gradients (drawn as their first
+colour), background images, SVG, form fields, multiple columns, `::before` and `::after`, JavaScript,
+`<link>` style sheets, right-to-left scripts. What was left out of your document is listed in
+`warnings`; look at them once while you write a template. `::before`, `::after` and unknown properties
+are skipped silently.
+
+## Fonts
+
+| `font-family` | Drawn with |
+|---|---|
+| Arial, Helvetica, `sans-serif`, `system-ui`, or none | Helvetica, which every PDF reader has: files of 4 KB |
+| Times New Roman, `serif`; Courier New, `monospace` | Times; Courier |
+| Inter | Inter, which comes with the package |
+| Anything else | The font you pass in `fonts` or as `@font-face` with a `data:` URL; if there is none, the next family in the list, with a warning |
+
+₹, Greek, Cyrillic, Vietnamese and Hindi need nothing: the bundled Noto Sans draws what the main font
+can't. For Chinese, Japanese, Korean, Thai or symbols such as ✓, pass a font that has them in
+`fallbackFonts`. Kerning is not applied.
+
+## Security
+
+- It never opens a file or a URL. An `img` is drawn only if its `src` is a `data:` URL or `images`
+  returns bytes for it. If your function fetches, let it accept only addresses you expect.
+- `{{value}}` is escaped, so a customer's name cannot add markup. `{{{value}}}` is not.
+- Scripts are ignored; only http, https, mailto and tel links are kept.
+- `maxPages` and a limit on image pixels bound the work. If users write the HTML itself, limit its
+  length too.
+
+## How close is it to a browser?
+
+The tests lay out 51 documents, the four templates among them, with this engine and with Chrome, and
+every word must land within 2 px. Differences to expect: no kerning, and Chrome may use another
+font on your machine than the PDF does (Arial against Helvetica, say).
+
+Measured on an Apple laptop: the invoice takes about 10 ms and is 4 KB; a table of 10,000 rows
+(244 pages) takes 1.3 s.

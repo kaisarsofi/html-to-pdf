@@ -31,6 +31,7 @@ npm install @kaisarsofi/html-to-pdf
 - [Pick your setup](#pick-your-setup)
 - [1. In the browser](#1-in-the-browser) — one line, no server
 - [2. Made on your server](#2-made-on-your-server) — one line in the browser, one on the server
+- [3. On your server, no browser at all](#3-on-your-server-no-browser-at-all) — HTML in, PDF out: invoices, quotes, statements
 - [Values only the server decides](#values-only-the-server-decides) — prices, names, totals
 - [Pages, headers and footers](#pages-headers-and-footers)
 - [React](#react)
@@ -44,6 +45,7 @@ npm install @kaisarsofi/html-to-pdf
 | A **Download PDF** button | `downloadPdf('#invoice', 'invoice.pdf')` | nothing |
 | The PDF **made on your server** (to store, email, or keep a record) | `openPdf('#invoice', '/api/pdf')` | `createPdfHandler()` |
 | Same, with **prices the user can't edit** | add `data-pdf-field="total"` to the element | `fields: { total: '₹12,400' }` |
+| An **invoice, quote or statement from your own HTML**, with nobody's browser open | nothing | `htmlToPdf(html, { data })` from `/lite` |
 
 Your server never runs a browser. The user's browser measures the page it has already laid out,
 and your server only *writes* the PDF — a plain Node function, typically 5–150 ms and well under
@@ -152,6 +154,29 @@ import { renderLayout } from '@kaisarsofi/html-to-pdf/server';
 
 const { bytes } = await renderLayout(await request.arrayBuffer());
 ```
+
+## 3. On your server, no browser at all
+
+For documents you write yourself, `/lite` lays out HTML and simple CSS on its own:
+
+```ts
+import { htmlToPdf } from '@kaisarsofi/html-to-pdf/lite';
+
+const { bytes } = await htmlToPdf(
+  `<h1>Invoice {{number}}</h1>
+   <table style="width:100%">
+     {{#each items}}<tr><td>{{name}}</td><td align="right">{{price}}</td></tr>{{/each}}
+   </table>`,
+  {
+    data: { number: 42, items: [{ name: 'Design', price: '₹12,400' }] },
+    page: { footer: 'Page {page} of {pages}' },
+  },
+);
+```
+
+Tables, flexbox, lists, images, web fonts, page breaks and repeating table headers work. Grid, SVG,
+gradients and shadows don't; for those, use the setups above. The full list, and ready-made invoice,
+quote, statement and itinerary templates, are in [lite.md](./docs/lite.md).
 
 ## Values only the server decides
 
@@ -274,8 +299,9 @@ couldn't be embedded, a blocked image) in `warnings`.
 
 ## Limits
 
-- Measuring needs a browser: the user's, or — for PDFs your server starts with no user, such as a
-  nightly report — a Playwright or Puppeteer page with `pdfFromPage()` from `/headless`.
+- An exact copy of a page needs a browser to measure it: the user's, or — for PDFs your server starts
+  with no user — a Playwright or Puppeteer page with `pdfFromPage()` from `/headless`. `/lite` needs
+  none, and knows [less CSS](./docs/lite.md#what-it-supports).
 - Skipped: inset shadows, `clip-path: url()`, `backdrop-filter`. Approximated: radial and conic gradients.
 - An `<iframe>` from another site can't be read and stays blank; images from another site need CORS
   headers ([images](./docs/images.md)).
@@ -287,6 +313,7 @@ couldn't be embedded, a blocked image) in `warnings`.
 |---|---|
 | [Recipes](./docs/recipes.md) | Complete setups: download, store, email, WhatsApp, reports, NestJS |
 | [Server](./docs/server.md) | The handler, fields, storing, limits and security in full |
+| [Lite](./docs/lite.md) | HTML to PDF with no browser: templates, the CSS it knows, fonts |
 | [Configuration](./docs/configuration.md) | Every option and its default |
 | [Frameworks](./docs/frameworks.md) | React, Next.js (and `next/font`), Vue, plain HTML |
 | [Fonts](./docs/fonts.md) · [Images](./docs/images.md) | Web fonts, scripts and emoji; the cross-origin problem |
