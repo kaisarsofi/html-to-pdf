@@ -754,10 +754,12 @@ function normalCdf(z: number): number {
 export function shadowLayers(
   blur: number,
   opacity: number,
+  /** how many shapes; by default few, which is enough for a faint shadow */
+  count?: number,
 ): { grow: number; alpha: number }[] {
   if (blur < 0.5) return [{ grow: 0, alpha: opacity }];
   const sigma = blur / 2;
-  const n = blur <= 4 ? 2 : blur <= 16 ? 4 : 6;
+  const n = count ?? (blur <= 4 ? 2 : blur <= 16 ? 4 : 6);
   const span = 2 * sigma;
   const grows = Array.from({ length: n }, (_, i) => -span + (2 * span * i) / (n - 1));
   const step = (2 * span) / (n - 1);

@@ -4,3 +4,4 @@ src/fonts/data/
 *.tgz
 .DS_Store
 .claude/
+test/browser/.cache/

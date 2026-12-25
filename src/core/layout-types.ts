@@ -10,6 +10,7 @@ import type { Radii } from "./layout-math.js";
 import type { PathSegment } from "./svg-path.js";
 import type { AvoidBand } from "./page-breaker.js";
 import type { RunStyle } from "./font-registry.js";
+import type { StructTag } from "./tagging.js";
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
@@ -57,9 +58,11 @@ export type ImagePrim = Rect & {
   type: "image";
   radii: Radii | null;
   alpha: number;
-  /** a URL to fetch, or already-encoded PNG bytes */
+  /** a URL to fetch, or already-encoded PNG or JPEG bytes */
   src?: string;
   bytes?: Uint8Array;
+  /** in a serialised layout: the key of the image's bytes in `resources.images` */
+  ref?: string;
   naturalW?: number;
   naturalH?: number;
   fit: string;
@@ -67,6 +70,12 @@ export type ImagePrim = Rect & {
   posY?: number;
   /** tell the viewer to smooth this image when scaling up (low-resolution gradients) */
   smooth?: boolean;
+  /** index of its figure in `layout.tags` (an <img> with alt text) */
+  tag?: number;
+  /** a word's text-shadow, drawn as a picture */
+  shadowOfText?: true;
+  /** index in `layout.fields`, for a text-shadow of a field's words */
+  field?: number;
 };
 
 export type TextInfo = RunStyle & {
@@ -76,6 +85,18 @@ export type TextInfo = RunStyle & {
   letterSpacingPt: number;
   transform: string;
   underline: boolean;
+  /** text-decoration: line-through / overline (from the element or an ancestor) */
+  strike?: boolean;
+  overline?: boolean;
+  /** the decoration's colour and thickness (CSS px), when not the text's own colour / automatic */
+  decoColor?: Rgba;
+  decoThickness?: number;
+  /** text-decoration-style, when not solid */
+  decoStyle?: "double" | "dotted" | "dashed" | "wavy";
+  /** -webkit-text-stroke: width in CSS px and colour; with a transparent fill, only the outline */
+  stroke?: { w: number; color: Rgba };
+  /** font-variant: small-caps ("lower": lowercase letters as small capitals) or all-small-caps ("all") */
+  smallCaps?: "lower" | "all";
   visible: boolean;
 };
 
@@ -85,7 +106,31 @@ export type TextPrim = Rect & {
   baseline: number;
   style: TextInfo;
   alpha: number;
+  /**
+   * The word drawn by the browser (PNG), for when no font the PDF has can draw all of it
+   * (emoji, or a script whose font is the computer's own). In a serialised layout: `rasterRef`,
+   * a key of `images`.
+   */
+  raster?: Uint8Array;
+  rasterRef?: string;
+  /** index of the element this word belongs to in `layout.tags` */
+  tag?: number;
+  /** index in `layout.fields` of the `data-pdf-field` element this word is in */
+  field?: number;
+  /** Set by the server for a field's value: drawn at its natural width, aligned in the box. */
+  place?: FieldAlign;
 };
+
+export type FieldAlign = "left" | "center" | "right";
+
+/** A `data-pdf-field` name: letters, digits, `_`, `-` and `.`, as in `invoice.total`. */
+export const FIELD_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/**
+ * An element marked `data-pdf-field="name"`: a value the server writes itself (a total, a name),
+ * so what the browser sent for it is never what the PDF shows. The content box, in CSS px.
+ */
+export type FieldBox = Rect & { name: string; align: FieldAlign };
 
 /** [a, b, c, d, e, f]: x' = a*x + c*y + e, y' = b*x + d*y + f (the SVG / PDF convention). */
 export type Matrix = [number, number, number, number, number, number];
@@ -126,7 +171,12 @@ export type ShadowPrim = Rect & {
   dx: number;
   dy: number;
   /** spread plus the layer's growth beyond the box, in px (negative shrinks) */
-  layers: { grow: number; alpha: number }[];
+  layers: {
+    grow: number;
+    alpha: number;
+    /** the layer's own corner radius in px, instead of the element's grown by `grow` */
+    round?: number;
+  }[];
   color: Rgba;
   alpha: number;
   /**
@@ -137,7 +187,16 @@ export type ShadowPrim = Rect & {
   cutout: boolean;
 };
 
-export type LinkPrim = Rect & { type: "link"; href: string; alpha: number };
+/**
+ * A clickable area. `href` is an external URL (http, https, mailto, tel); a link to an element of the
+ * document itself has `dest`, the id of that element in `Layout.anchors`, and jumps to its page.
+ */
+export type LinkPrim = Rect & {
+  type: "link";
+  href: string;
+  dest?: string;
+  alpha: number;
+};
 export type ClipStartPrim = Rect & { type: "clip-start"; radii: Radii | null };
 export type ClipEndPrim = { type: "clip-end" };
 
@@ -185,6 +244,20 @@ export const isScopePrim = (
   p.type === "transform-end" ||
   p.type === "shape-clip-end";
 
+/**
+ * A table whose header row(s) can be repeated at the top of every page the table continues on.
+ * `top`/`bottom` are the table's edges, `headTop`/`headBottom` its `<thead>`'s.
+ */
+export type RepeatBand = {
+  top: number;
+  bottom: number;
+  headTop: number;
+  headBottom: number;
+};
+
+/** A heading, for the PDF's bookmark outline. `level` is 1 for `<h1>` ... 6 for `<h6>`. */
+export type Heading = { level: number; text: string; y: number };
+
 export type Layout = {
   prims: Prim[];
   avoid: AvoidBand[];
@@ -192,4 +265,21 @@ export type Layout = {
   height: number;
   /** Effects the page uses that are not drawn (inset shadows, filters...). Informational, not errors. */
   notes: string[];
+  /**
+   * The lines of each paragraph of two or more lines, flattened: [top0, bottom0, top1, bottom1, ...].
+   * Used to keep widows and orphans (lone first or last lines) off page edges.
+   */
+  paragraphs?: number[][];
+  /** Positions where a new page must start (`break-before: page`, `break-after: page`). */
+  breaks?: number[];
+  /** Tables whose header repeats on each page they continue on. */
+  repeats?: RepeatBand[];
+  /** Ids that links inside the document point to, and where each element starts. */
+  anchors?: Record<string, number>;
+  /** Headings in document order, for the outline. */
+  headings?: Heading[];
+  /** Elements marked `data-pdf-field`; their words point here with `field`. */
+  fields?: FieldBox[];
+  /** Structure elements for a tagged PDF; words and images point here with `tag`. */
+  tags?: StructTag[];
 };

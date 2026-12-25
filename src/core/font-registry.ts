@@ -11,9 +11,9 @@
  *    nothing: no downloads, no embedded bytes.
  *
  * 2. **The page's own fonts.** `discoverWebFonts()` reads the `@font-face` rules
- *    the page already declared (static TTF, OTF and WOFF files) and embeds them,
- *    subsetted to the glyphs actually used. WOFF2 and variable fonts cannot be
- *    embedded; the caller is told once and can pass static files instead. A face whose
+ *    the page already declared (TTF, OTF, WOFF and WOFF2 files) and embeds them,
+ *    subsetted to the glyphs actually used. A variable font is embedded at each
+ *    weight the text uses (see fonts/fontkit-adapter.ts). A face whose
  *    `unicode-range` does not cover basic Latin (next/font splits Latin-ext and
  *    Cyrillic into their own files) is kept as that family's fallback, used for
  *    exactly the characters the main face lacks.
@@ -28,20 +28,18 @@
  */
 
 import { PDFDocument, StandardFonts, type PDFFont } from "pdf-lib";
+import type { FontSource } from "./font-discovery.js";
+import { LayoutError } from "./limits.js";
+import { withVariation } from "../fonts/fontkit-adapter.js";
 
-export type FontSource = {
-  /** CSS family name to match, e.g. 'Inter'. */
-  family: string;
-  /** 400, 'bold', or a range like "100 900" for a variable font. */
-  weight?: number | string;
-  style?: "normal" | "italic" | string;
-  /** Where to fetch the font file (ttf, otf or woff; not woff2). */
-  url?: string;
-  /** The font file itself, if already in hand. */
-  bytes?: ArrayBuffer | Uint8Array;
-  /** The `unicode-range` the face was declared with, if any. */
-  unicodeRange?: string;
-};
+export type { FontSource } from "./font-discovery.js";
+export {
+  discoverWebFonts,
+  discoverUnembeddableFonts,
+  unicodeRangeCovers,
+} from "./font-discovery.js";
+import { unicodeRangeCovers } from "./font-discovery.js";
+
 
 /** The fields of a styled text run the registry reads. */
 export type RunStyle = {
@@ -61,6 +59,8 @@ type Entry = {
   min: number;
   max: number;
   italic: boolean;
+  /** one file for a range of weights (min < max): embedded once per weight used */
+  variable: boolean;
   /** true when the face declares a unicode-range that does not include basic Latin */
   extra: boolean;
 };
@@ -154,110 +154,6 @@ const weightNumber = (w: unknown): number => {
 
 const isBoldWeight = (w: unknown): boolean => weightNumber(w) >= 600;
 
-/** Whether a CSS `unicode-range` descriptor includes a code point. No range means every code point. */
-export function unicodeRangeCovers(
-  range: string | undefined,
-  codePoint: number,
-): boolean {
-  if (!range) return true;
-  for (const part of range.split(",")) {
-    const m = part.trim().match(/^U\+([0-9A-F?]+)(?:-([0-9A-F]+))?$/i);
-    if (!m) continue;
-    if (m[1]!.includes("?")) {
-      const lo = parseInt(m[1]!.replace(/\?/g, "0"), 16);
-      const hi = parseInt(m[1]!.replace(/\?/g, "F"), 16);
-      if (codePoint >= lo && codePoint <= hi) return true;
-    } else {
-      const lo = parseInt(m[1]!, 16);
-      const hi = m[2] ? parseInt(m[2], 16) : lo;
-      if (codePoint >= lo && codePoint <= hi) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Reads the `@font-face` rules the page already declared and turns them into
- * font sources: the page has already told the browser where its fonts live, so
- * ask the page rather than making the caller repeat itself.
- *
- * Cross-origin stylesheets throw on `.cssRules` access; those are skipped, and
- * a caller can always pass the font explicitly instead.
- */
-export function discoverWebFonts(doc: Document = document): FontSource[] {
-  const found: FontSource[] = [];
-  for (const sheet of Array.from(doc.styleSheets)) {
-    let rules: CSSRuleList;
-    try {
-      rules = sheet.cssRules;
-    } catch {
-      continue; // cross-origin stylesheet: not readable, not an error
-    }
-    for (const rule of Array.from(rules)) {
-      if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
-      const style = (rule as CSSFontFaceRule).style;
-      const family = style
-        .getPropertyValue("font-family")
-        .replace(/^["']|["']$/g, "");
-      const url = matchFontUrl(style.getPropertyValue("src"));
-      if (!family || !url) continue;
-      const range = style.getPropertyValue("unicode-range").trim();
-      found.push({
-        family,
-        weight: style.getPropertyValue("font-weight") || 400,
-        style: style.getPropertyValue("font-style") || "normal",
-        url: new URL(url, (sheet as CSSStyleSheet).href || doc.baseURI).href,
-        ...(range ? { unicodeRange: range } : {}),
-      });
-    }
-  }
-  return found;
-}
-
-/**
- * TTF/OTF, then WOFF. WOFF2 is deliberately not matched: pdf-lib's font subsetter
- * cannot read it (it fails asynchronously, which would hang the export), and most
- * web fonts that are WOFF2-only (next/font, Google Fonts) are variable fonts too.
- * See `fontWarnings` for what a caller is told.
- */
-function matchFontUrl(src: string): string | null {
-  const candidates = [
-    ...String(src || "").matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g),
-  ].map((m) => m[1]!);
-  return (
-    candidates.find((u) => /\.(ttf|otf)(\?|#|$)/i.test(u)) ??
-    candidates.find((u) => /\.woff(\?|#|$)/i.test(u)) ??
-    null
-  );
-}
-
-/**
- * What the page declares that cannot be embedded, so the caller can be told once
- * how to get exact text instead of a silent substitution.
- */
-export function discoverUnembeddableFonts(doc: Document = document): string[] {
-  const families = new Set<string>();
-  for (const sheet of Array.from(doc.styleSheets)) {
-    let rules: CSSRuleList;
-    try {
-      rules = sheet.cssRules;
-    } catch {
-      continue;
-    }
-    for (const rule of Array.from(rules)) {
-      if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
-      const style = (rule as CSSFontFaceRule).style;
-      const family = style
-        .getPropertyValue("font-family")
-        .replace(/^["']|["']$/g, "");
-      const src = style.getPropertyValue("src");
-      if (family && /url\(/i.test(src) && !matchFontUrl(src))
-        families.add(family);
-    }
-  }
-  return [...families];
-}
-
 /**
  * Splits text into runs of characters a font can / cannot draw. Pure, so it is
  * unit-testable without a PDF: callers pass a predicate for "can draw this code
@@ -321,15 +217,6 @@ export function createFontRegistry(
   sources.forEach((src, i) => {
     const family = src.family.toLowerCase();
     const { min, max } = weightRange(src.weight);
-    if (min !== max) {
-      // One file for every weight. It cannot be embedded at the weight the page uses,
-      // so using it would draw every weight as the default one.
-      warnings.push(
-        `html-to-pdf: "${src.family}" is a variable font (weights ${min}-${max}), which cannot be embedded at a given weight, so a standard font is used for it. ` +
-          `Pass static files for each weight in the "fonts" option for exact text.`,
-      );
-      return;
-    }
     const italic = (src.style ?? "normal") === "italic";
     const extra =
       !!src.unicodeRange && !unicodeRangeCovers(src.unicodeRange, 0x41);
@@ -340,6 +227,7 @@ export function createFontRegistry(
       min,
       max,
       italic,
+      variable: min !== max,
       extra,
     });
     byFamily.set(family, list);
@@ -382,6 +270,35 @@ export function createFontRegistry(
     return best;
   };
 
+  /** The weight a face is embedded at for a run: the run's own, within a variable face's range. */
+  const weightFor = (entry: Entry, run: RunStyle): number =>
+    Math.max(entry.min, Math.min(entry.max, runWeight(run)));
+  /** A face's cache key for a run: a variable face has one embedded font per weight. */
+  const keyFor = (entry: Entry, run: RunStyle): string =>
+    entry.variable ? `${entry.key}|w${weightFor(entry, run)}` : entry.key;
+  const embedEntry = (entry: Entry, run: RunStyle) =>
+    embedCustom(
+      entry.src,
+      keyFor(entry, run),
+      entry.variable ? { wght: weightFor(entry, run) } : undefined,
+    );
+
+  // One download per font file, however many weights are embedded from it.
+  const bytesCache = new Map<FontSource, Promise<Uint8Array>>();
+  const bytesOf = (src: FontSource): Promise<Uint8Array> => {
+    let bytes = bytesCache.get(src);
+    if (!bytes) {
+      bytes = src.bytes
+        ? Promise.resolve(src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes))
+        : fetch(src.url!).then(async (r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return new Uint8Array(await r.arrayBuffer());
+          });
+      bytesCache.set(src, bytes);
+    }
+    return bytes;
+  };
+
   let fontkitReady: Promise<void> | null = null;
   const embedStandard = async (name: StandardFonts) => {
     if (!standardCache.has(name))
@@ -392,13 +309,13 @@ export function createFontRegistry(
   const embedCustom = async (
     src: FontSource,
     key: string,
+    variation?: Record<string, number>,
   ): Promise<PDFFont | null> => {
     if (customCache.has(key)) return customCache.get(key)!;
     try {
       if (ensureFontkit) await (fontkitReady ??= ensureFontkit());
-      const bytes =
-        src.bytes ??
-        new Uint8Array(await (await fetch(src.url!)).arrayBuffer());
+      const file = await bytesOf(src);
+      const bytes = variation ? withVariation(file, variation) : file;
       // `subset: true` keeps only the glyphs actually used: a few KB per face, not hundreds.
       // pdf-lib's subsetter can fail inside a background timer, which leaves this promise
       // pending forever; the timeout turns that into a warning instead of a hung export.
@@ -410,6 +327,8 @@ export function createFontRegistry(
       customCache.set(key, embedded);
       return embedded;
     } catch (err) {
+      // Over a limit: the document is refused, not drawn in another font.
+      if (err instanceof LayoutError) throw err;
       const reason = err instanceof Error ? err.message : String(err);
       warnings.push(
         `html-to-pdf: could not embed font "${src.family}" (${src.url ?? "inline bytes"}): ${reason}. A standard font is used instead.`,
@@ -470,7 +389,7 @@ export function createFontRegistry(
   /** Synchronous: everything it can return was already embedded by prepareText(). */
   const resolve = (run: RunStyle): PDFFont => {
     const entry = pickEntry(run);
-    const custom = entry ? customCache.get(entry.key) : null;
+    const custom = entry ? customCache.get(keyFor(entry, run)) : null;
     if (custom) return custom;
     return standardCache.get(
       STANDARD[classifyFamily(run.fontFamily)][styleKey(run.bold, run.italic)],
@@ -491,7 +410,7 @@ export function createFontRegistry(
           distance(b, want, Boolean(run.italic)),
       );
     for (const e of extras) {
-      const font = customCache.get(e.key);
+      const font = customCache.get(keyFor(e, run));
       if (font && canDraw(font, codePoint)) return font;
     }
     const ordered = [...fallbackFaces].sort(
@@ -521,17 +440,20 @@ export function createFontRegistry(
     for (const { run } of items) {
       const entry = pickEntry(run);
       const key = entry
-        ? entry.key
+        ? keyFor(entry, run)
         : `std|${classifyFamily(run.fontFamily)}|${styleKey(run.bold, run.italic)}`;
       if (!mains.has(key)) mains.set(key, { run, entry });
     }
     for (const { run, entry } of mains.values()) {
-      if (entry) await embedCustom(entry.src, entry.key);
-      await embedStandard(
-        STANDARD[classifyFamily(run.fontFamily)][
-          styleKey(run.bold, run.italic)
-        ],
-      );
+      const custom = entry ? await embedEntry(entry, run) : null;
+      // The standard font only when it will draw: an unused one still costs objects in the PDF.
+      if (!custom) {
+        await embedStandard(
+          STANDARD[classifyFamily(run.fontFamily)][
+            styleKey(run.bold, run.italic)
+          ],
+        );
+      }
     }
 
     // Characters the main face lacks: embed the family's matching other-range faces.
@@ -544,7 +466,7 @@ export function createFontRegistry(
         const list = byFamily.get(primaryFamily(run.fontFamily)) ?? [];
         for (const e of list) {
           if (e.extra && unicodeRangeCovers(e.src.unicodeRange, cp))
-            await embedCustom(e.src, e.key);
+            await embedEntry(e, run);
         }
         if (!fallbackFor(run, cp)) stillMissing = true;
       }
@@ -582,7 +504,18 @@ export function createFontRegistry(
     await prepareText(items);
   };
 
-  return { prepare, prepareText, resolve, fallbackFor, canDraw, warnings };
+  /** Whether the fonts prepared for the run can draw every visible character of `text`. */
+  const covers = (run: RunStyle, text: string): boolean => {
+    const main = resolve(run);
+    for (const ch of text) {
+      if (/[\s\u200B-\u200F\u2060\uFE00-\uFE0F\uFEFF]/u.test(ch)) continue;
+      const cp = ch.codePointAt(0)!;
+      if (!canDraw(main, cp) && !fallbackFor(run, cp)) return false;
+    }
+    return true;
+  };
+
+  return { prepare, prepareText, resolve, fallbackFor, canDraw, covers, warnings };
 }
 
 /** The slice of a flow-mode box's content that `prepare` reads. */

@@ -4,6 +4,108 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] — Unreleased
+
+PDFs can now be made on a server without Chrome, web fonts embed as they are, and pages break like a
+printed document. Code written for 0.4.2 keeps working; what looks different is under
+[Changed](#changed-in-050).
+
+### Added: PDFs on a server
+
+- **The browser measures, your server writes.** `openPdf('#invoice', '/api/pdf')` measures the page, sends it
+  and opens the result; `requestPdf()` returns the server's answer, and `layoutFile()` the file to send. The
+  server needs no browser: Node, Bun, Deno, serverless and edge. New entry point
+  `@kaisarsofi/html-to-pdf/server`. See [server.md](./docs/server.md).
+- **A ready-made endpoint.** `createPdfHandler()` (Next.js, Hono, Bun, Deno, Workers) and `nodePdfHandler()`
+  (Express, Node's http, Fastify, NestJS), with `authorize`, per-request `options`, `save` and `find`, a body
+  limit, and a limit on PDFs written at once. `createPdfResponder()` for any other framework.
+- **To build your own:** `renderLayout()`, `storePdf()`, `extractLayout()`, `packLayout()`, `validateLayout()`,
+  `acceptLayouts()`, `pdfKey()`, `pdfFileName()`, `LayoutError`, `LAYOUT_CONTENT_TYPE` and `VERSION`.
+- **Values only the server decides.** Text of elements marked `data-pdf-field="name"` is replaced by the
+  server's `fields: { name: value }`. A page that lacks a required field is refused.
+- **HTML to PDF with no browser at all.** `htmlToPdf(html, { data })` from `@kaisarsofi/html-to-pdf/lite` lays out
+  everyday HTML and CSS itself: tables, flexbox, grid, images, SVG, gradients, shadows, `@page`, and the CSS
+  Tailwind 3 writes. With `{{ }}` templates and four examples. See [lite.md](./docs/lite.md).
+- **PDFs your server starts from a full page.** `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless` measures in
+  a Playwright or Puppeteer page you provide, and writes the PDF in Node.
+- **Limits you can change.** Safe defaults for pages, sizes, images, fonts and text in one `limits` option:
+  raise, lower, or switch off with `Infinity`. See [limits.md](./docs/limits.md).
+
+### Added: pages
+
+- `page.header` and `page.footer`, with `{page}`, `{pages}`, `{title}` and `{date}`; `page.watermark`.
+- A table's `<thead>` repeats on each page the table continues on (`page.repeatTableHeaders`).
+- CSS `break-before` and `break-after: page`, `page-break-*`, and `data-pdf-break="before"` / `"after"`.
+- Orphans and widows: at least two lines of a paragraph on each side of a break (`page.orphans`, `page.widows`).
+- Page size and margins from the stylesheet's `@page` rule when the options leave them unset (`page.cssPageRule`).
+- `previewPageBreaks()` draws the breaks on the live page while you work on it.
+
+### Added: what the PDF shows
+
+- **WOFF2 and variable fonts** (Google Fonts, Fontsource, `next/font`), at each weight the text uses. They fell
+  back to Helvetica before.
+- **Any script and emoji.** A word no font in the PDF can draw is drawn by the browser as a sharp picture, with
+  invisible text over it to copy and search (`rasterFallback`). It came out as "?" before.
+- Form fields with their current values, list bullets and numbers, `::before` and `::after` with counters.
+- `<canvas>` and WebGL charts, SVG images, and same-site `<iframe>`s in full.
+- `text-shadow`, small caps, vertical writing, gradient text, `-webkit-text-stroke`, `text-overflow: ellipsis`
+  and `-webkit-line-clamp`; line-through, overline, dotted, dashed, double and wavy decorations.
+- Boxes that scroll on screen print all of their content (`render.expandScrollAreas`), and an element hidden with
+  `display: none` still makes a PDF.
+- `render.media: 'print'` applies the page's print stylesheet.
+
+### Added: the document
+
+- `tagged: true`: a PDF tagged for screen readers.
+- `protect`: AES-256 passwords and permissions.
+- `metadata`: title, author, subject, keywords, creator, language.
+- Bookmarks from the headings (`outline`), and links to `#id` that jump to the right page.
+
+### Added: for developers
+
+- React: `usePdf()` and `<PdfButton>` from `/react`, or from `/react-lazy`, which loads the library on first use.
+- `onProgress` reports how much of the page has been measured. Measuring pauses every 30 ms, so a long page stays
+  responsive.
+- `images.maxSvgShapes` and `images.maxWordPictures` change when a drawing or a word becomes a picture.
+- New guides: [getting started](./docs/getting-started.md), [recipes](./docs/recipes.md),
+  [migrating](./docs/migrating.md), and a [comparison](./docs/comparison.md) with five other tools, measured by
+  `npm run compare`.
+
+### Changed in 0.5.0
+
+These are on by default, so a document can look different from 0.4.2:
+
+- A heading or `<thead>` is no longer left alone at the foot of a page: it moves to the next one. Set
+  `page.keepHeadingsWithNext: false` for the old behaviour.
+- Table headers repeat, breaks and `@page` in your CSS are followed, and web fonts, markers and form values that
+  were missing before are drawn.
+- `data-pdf-hide` is honoured with `render: false` too.
+- The PDF's producer and creator are now `@kaisarsofi/html-to-pdf`.
+- Writing a PDF takes about half the time, and its text is stored more compactly.
+- About 240 KB gzipped loads before the first PDF. Use `/react-lazy`, or `import()`, to load it on the first click.
+
+### Fixed
+
+- Boxes whose borders differ in colour are drawn as a browser draws them: arrows made from borders are triangles
+  and not rectangles, and the border follows round corners.
+- A dashed or dotted border on some sides only (`border-bottom: 1px dashed`) was drawn solid.
+- Text in Devanagari and other Indic scripts, Khmer and Myanmar no longer throws `regeneratorRuntime is not
+  defined` when an embedded font draws it.
+- A line that started exactly at a page break was also written, out of sight, on the page before, so copy and
+  search found it twice.
+- Images given as bytes were always embedded as PNG; JPEG bytes are now recognised.
+- Text inside a closed `<details>` was drawn over the page, and text cut off by `overflow` stayed in the PDF as
+  invisible text.
+- An unused standard font was embedded beside every custom font.
+
+### Security
+
+What a browser sends to a server is untrusted, and is treated so from this first version:
+
+- It is validated and bounded before use. A malformed, cut-off or oversized upload is a `LayoutError` (`400`).
+- It cannot make the server fetch a URL, and only `http`, `https`, `mailto` and `tel` links are kept.
+- It cannot set passwords, fonts or limits: only page setup, links, outline, metadata and tagging are read.
+
 ## [0.4.2] — 2026-11-09
 
 ### Added
@@ -49,7 +151,7 @@ All notable changes to this project are documented here. The format follows
   integration, with reference material linked rather than inlined.
 - New demo media generated from real output: `hero.gif` and `modes.gif`.
 
-## [0.3.4] — 2026-10-21
+## 0.3.4 — 2026-10-21
 
 First public release, published as `@kaisarsofi/html-to-pdf`.
 
@@ -122,6 +224,6 @@ land where nothing is crossing them.
 - 71 tests covering layout extraction, page breaking, pagination, colour parsing, SVG paths
   and config resolution, run on Node 18, 20 and 22.
 
-[0.4.2]: https://github.com/kaisarsofi/html-to-pdf/releases/tag/v0.4.2
-[0.4.0]: https://github.com/kaisarsofi/html-to-pdf/releases/tag/v0.4.0
-[0.3.4]: https://github.com/kaisarsofi/html-to-pdf/releases/tag/v0.3.4
+[0.5.0]: https://github.com/kaisarsofi/html-to-pdf/compare/02c2dcb...main
+[0.4.2]: https://www.npmjs.com/package/@kaisarsofi/html-to-pdf/v/0.4.2
+[0.4.0]: https://www.npmjs.com/package/@kaisarsofi/html-to-pdf/v/0.4.0

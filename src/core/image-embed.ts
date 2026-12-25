@@ -118,6 +118,20 @@ export async function embedBlob(
   requiredWidth: number | undefined,
   config: ImageResolution | null,
 ): Promise<PDFImage> {
+  const { bytes, kind } = await prepareImageBytes(blob, requiredWidth, config);
+  return kind === "png" ? pdfDoc.embedPng(bytes) : pdfDoc.embedJpg(bytes);
+}
+
+/**
+ * The bytes `embedBlob` would embed: the original file when it is PNG or JPEG and not far larger
+ * than needed, otherwise a re-sampled JPEG (PNG with transparency). Other formats (WebP, GIF, AVIF)
+ * are converted where the browser can decode them. Throws for an image that cannot be used.
+ */
+export async function prepareImageBytes(
+  blob: Blob,
+  requiredWidth: number | undefined,
+  config: ImageResolution | null,
+): Promise<{ bytes: Uint8Array; kind: "png" | "jpg" }> {
   const original = new Uint8Array(await blob.arrayBuffer());
   const kind = sniffImageKind(original);
   const canDecode =
@@ -164,12 +178,79 @@ export async function embedBlob(
     bitmap.close?.();
     if (encoded) {
       const bytes = new Uint8Array(await encoded.arrayBuffer());
-      return transparent ? pdfDoc.embedPng(bytes) : pdfDoc.embedJpg(bytes);
+      return { bytes, kind: transparent ? "png" : "jpg" };
     }
   }
   bitmap?.close?.();
+  if (!kind && canDecode && looksLikeSvg(blob, original)) return rasterizeSvg(original, requiredWidth);
   if (!kind) throw new Error("unsupported image format");
-  return kind === "png" ? pdfDoc.embedPng(original) : pdfDoc.embedJpg(original);
+  return { bytes: original, kind };
+}
+
+/**
+ * Replaces every image `src` in a layout's prims with the bytes the PDF will embed, fetched and
+ * sized in the browser, so the layout can be written anywhere (a server cannot fetch what the
+ * user's browser could, and has no canvas to re-sample with). Images that cannot be read are
+ * dropped with a warning, as the writer would.
+ */
+export async function resolveImageSources(
+  prims: { type: string; src?: string; bytes?: Uint8Array; w: number; h: number; naturalW?: number; naturalH?: number; fit?: string; posX?: number; posY?: number }[],
+  options: {
+    loader?: ImageLoader;
+    config: ImageResolution | null;
+    warnings: string[];
+    requiredWidth: (p: (typeof prims)[number]) => number;
+  },
+): Promise<void> {
+  const need = new Map<string, number>();
+  for (const p of prims) {
+    if (p.type !== "image" || !p.src || p.bytes) continue;
+    need.set(p.src, Math.max(need.get(p.src) ?? 0, options.requiredWidth(p)));
+  }
+  const resolved = new Map<string, Uint8Array | null>();
+  const blocked: string[] = [];
+  await Promise.all(
+    [...need].map(async ([src, width]) => {
+      try {
+        const blob = await loadImageBlob(src, options.loader);
+        resolved.set(src, (await prepareImageBytes(blob, width || undefined, options.config)).bytes);
+      } catch (err) {
+        resolved.set(src, null);
+        if (err instanceof TypeError) blocked.push(src);
+        else
+          options.warnings.push(
+            `html-to-pdf: could not embed image "${src.slice(0, 80)}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+      }
+    }),
+  );
+  for (const p of prims) {
+    if (p.type !== "image" || !p.src || p.bytes) continue;
+    const bytes = resolved.get(p.src);
+    if (bytes) {
+      p.bytes = bytes;
+      delete p.src;
+    }
+  }
+  if (blocked.length) options.warnings.push(blockedMessage(blocked));
+}
+
+function blockedMessage(blocked: string[]): string {
+  const hosts = [
+    ...new Set(
+      blocked.map((s) => {
+        try {
+          return new URL(s).origin;
+        } catch {
+          return s;
+        }
+      }),
+    ),
+  ];
+  return (
+    `html-to-pdf: ${blocked.length} image(s) were left out because the browser blocked reading them: ${hosts.join(", ")}. ` +
+    `Allow this site's origin in that host's CORS settings (see the README, "Images from another domain"), or pass images.loader.`
+  );
 }
 
 /** An embedder with a cache and plain-language warnings, so one bad image never fails the document. */
@@ -212,22 +293,44 @@ export function createImageEmbedder(
   /** Call after drawing: reports blocked images together, with the fix. */
   function finish() {
     if (!blocked.length) return;
-    const hosts = [
-      ...new Set(
-        blocked.map((s) => {
-          try {
-            return new URL(s).origin;
-          } catch {
-            return s;
-          }
-        }),
-      ),
-    ];
-    options.warnings.push(
-      `html-to-pdf: ${blocked.length} image(s) were left out because the browser blocked reading them: ${hosts.join(", ")}. ` +
-        `Allow this site's origin in that host's CORS settings (see the README, "Images from another domain"), or pass images.loader.`,
-    );
+    options.warnings.push(blockedMessage(blocked));
   }
 
   return { embed, finish };
+}
+
+function looksLikeSvg(blob: Blob, bytes: Uint8Array): boolean {
+  if (/svg/i.test(blob.type)) return true;
+  const head = new TextDecoder().decode(bytes.subarray(0, 512));
+  return /<svg[\s>]/i.test(head);
+}
+
+/**
+ * An SVG image (a logo, an icon). createImageBitmap does not take SVG, so it is decoded by an
+ * <img> and drawn at the width the page needs (at least twice its own size), as a PNG.
+ */
+async function rasterizeSvg(
+  bytes: Uint8Array,
+  requiredWidth: number | undefined,
+): Promise<{ bytes: Uint8Array; kind: "png" }> {
+  // A data: URL, not a blob: URL: WebKit will not load SVG from a blob.
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const url = `data:image/svg+xml;base64,${btoa(bin)}`;
+  {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const naturalW = img.naturalWidth || 300;
+    const naturalH = img.naturalHeight || 150;
+    const width = Math.min(4096, Math.max(1, Math.round(Math.max(requiredWidth ?? 0, naturalW * 2))));
+    const height = Math.max(1, Math.round((naturalH * width) / naturalW));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d")!.drawImage(img, 0, 0, width, height);
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) throw new Error("the SVG could not be drawn");
+    return { bytes: new Uint8Array(await png.arrayBuffer()), kind: "png" };
+  }
 }

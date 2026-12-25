@@ -23,6 +23,25 @@ jobs:
       # `npm test` runs the font bundler and tsc first, so this covers the build too.
       - run: npm test
 
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    name: browser (${{ matrix.engine }})
+    env:
+      HTML_TO_PDF_BROWSER: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - run: npm run test:browser
+
   typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -45,3 +64,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm pack --dry-run
+
+  size:
+    runs-on: ubuntu-latest
+    name: size budget (gzipped, per entry point)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The font chunks are generated; the measure script needs them.
+      - run: npm run build
+      - run: npm run size
