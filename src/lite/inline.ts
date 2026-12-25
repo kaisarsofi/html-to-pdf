@@ -13,10 +13,12 @@ import {
   inheritedBy,
   insertAll,
   isBlock,
+  isReplaced,
   lengthOf,
   num,
   placed,
   radiiOf,
+  shiftPrim,
   textStyleOf,
   textTag,
   textWidth,
@@ -28,6 +30,7 @@ import {
 import { toPx, type Computed } from "./css.js";
 import type { LiteElement, LiteNode } from "./html.js";
 import { layoutBox, outerWidths } from "./layout.js";
+import { svgPrims, viewBoxOf } from "./svg.js";
 
 /** An inline element with a background, border or padding: painted behind its words, line by line. */
 type InlineBox = { s: Computed; alpha: number; depth: number; first?: Piece; last?: Piece; fromFirst: number; pastLast: number };
@@ -154,7 +157,7 @@ function walk(ctx: Ctx, nodes: LiteNode[], s: Computed, inh: Inherited, containi
       newLine();
       continue;
     }
-    if (node.tag === "img") {
+    if (isReplaced(node)) {
       const atom = imageAtom(ctx, node, cs, containing, inh.alpha, measuring);
       if (atom) {
         add(state, { text: "", t, inh, atom, w: atom.width }, t.space, true);
@@ -463,22 +466,35 @@ function seat(s: Computed, height: number, baseline: number): Pick<Atom, "ascent
   return { ascent: baseline + (toPx(va, fontSizeOf(s), fontSizeOf(s)) ?? 0) };
 }
 
+/** `ratio` null: none; `fills`: only the ratio is known, not a size. */
+type Natural = { w: number; h: number; ratio?: number | null; fills?: boolean };
+
+function svgSize(svg: LiteElement): Natural {
+  const px = (v: string | undefined) => (v && !v.includes("%") ? toPx(v, 16) : null);
+  const [w, h, box] = [px(svg.attrs.width), px(svg.attrs.height), viewBoxOf(svg)];
+  const ratio = box ? box.w / box.h : w && h ? w / h : null;
+  if (w === null && h === null && box) return { w: box.w, h: box.h, ratio, fills: true };
+  return { w: w ?? (h !== null && ratio ? h * ratio : 300), h: h ?? (w !== null && ratio ? w / ratio : 150), ratio };
+}
+
 /** More pixels than this are not decoded: a small file can claim to be enormous. */
 const MAX_PIXELS = 100_000_000;
 
 export function imageAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: number, alpha: number, measuring: boolean): (Atom & { width: number }) | null {
   const src = el.attrs.src ?? "";
-  const bytes = ctx.images.get(src);
-  const natural = bytes ? imageSize(bytes) : null;
-  if (natural && natural.w * natural.h > MAX_PIXELS) {
+  const svg = el.tag === "svg" ? el : ctx.svgs.get(src);
+  const bytes = svg ? undefined : ctx.images.get(src);
+  const natural: Natural | null = svg ? svgSize(svg) : bytes ? imageSize(bytes) : null;
+  if (bytes && natural && natural.w * natural.h > MAX_PIXELS) {
     ctx.warnings.add(`an image of ${natural.w} x ${natural.h} pixels was left out: too large`);
     return null;
   }
-  if (!bytes || !natural || !natural.w || !natural.h) {
+  if (!natural || !natural.w || !natural.h) {
+    if (svg) return null;
     const name = src.length > 80 ? `${src.slice(0, 60)}…` : src;
     ctx.warnings.add(
-      bytes || /^data:|\.(svg|webp|gif|avif)(\?|$)/i.test(src)
-        ? `the image "${name}" was left out: lite mode draws PNG and JPEG`
+      bytes || /^data:|\.(webp|gif|avif)(\?|$)/i.test(src)
+        ? `the image "${name}" was left out: lite mode draws PNG, JPEG and SVG`
         : `the image "${name}" was left out: pass its bytes in \`images\`, or use a data: URL`,
     );
     return null;
@@ -493,22 +509,24 @@ export function imageAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: nu
   };
   let w = get("width", percentOf, e.h);
   let h = get("height", null, e.v);
-  const ratio = natural.w / natural.h;
+  const ratio = natural.ratio === undefined ? natural.w / natural.h : natural.ratio;
   const auto = { w: w === null, h: h === null };
-  if (w === null) w = h === null ? natural.w : h * ratio;
-  if (h === null) h = w / ratio;
+  // An inline <svg> with only a viewBox is as wide as the line.
+  const own = natural.fills && el.tag === "svg" && !measuring ? Math.max(0, containing - e.h - e.ml - e.mr) : natural.w;
+  if (w === null) w = h === null || !ratio ? own : h * ratio;
+  if (h === null) h = ratio ? w / ratio : natural.h;
   const maxW = get("max-width", percentOf, e.h);
   const maxH = get("max-height", null, e.v);
   if (maxW !== null && w > maxW) {
     w = maxW;
-    if (auto.h) h = w / ratio;
+    if (auto.h && ratio) h = w / ratio;
   }
   if (maxH !== null && h > maxH) {
     h = maxH;
-    if (auto.w) w = h * ratio;
+    if (auto.w && ratio) w = h * ratio;
   }
   const [iw, ih] = [w, h];
-  const shrinks = /%/.test(`${s.width ?? ""}${s["max-width"] ?? ""}`);
+  const shrinks = (natural.fills && auto.w && auto.h) || /%/.test(`${s.width ?? ""}${s["max-width"] ?? ""}`);
   const width = iw + e.h + e.ml + e.mr;
   const height = ih + e.v + e.mt + e.mb;
   return {
@@ -520,14 +538,18 @@ export function imageAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: nu
       const bx = x + e.ml, by = y + e.mt;
       ctx.prims.push(...decorationOf(ctx, s, bx, by, iw + e.h, ih + e.v, alpha));
       if (s.visibility === "hidden") return;
-      ctx.prims.push({
+      if (svg) ctx.prims.push(...svgPrims(ctx, svg, bx + e.bl + e.pl, by + e.bt + e.pt, iw, ih, alpha * num(s.opacity, 1)));
+      else ctx.prims.push({
         type: "image", x: bx + e.bl + e.pl, y: by + e.bt + e.pt, w: iw, h: ih, radii: radiiOf(s, iw, ih), alpha: alpha * num(s.opacity, 1),
-        bytes, naturalW: natural.w, naturalH: natural.h, fit: s["object-fit"] ?? "fill", ...imageTag(ctx, el),
+        bytes: bytes!, naturalW: natural.w, naturalH: natural.h, fit: s["object-fit"] ?? "fill", ...imageTag(ctx, el),
       });
       if (el.attrs.id) ctx.anchors.push({ id: el.attrs.id, y: by });
     },
   };
 }
+
+/** The block that an inline-level box is inside: `inline-flex` is a flex container, and so on. */
+export const blockified = (display: string | undefined): string => /^inline-(flex|grid|table)$/.exec(display ?? "")?.[1] ?? "block";
 
 /** An inline-block: laid out on its own, as wide as its content up to the line, and placed like a word. */
 function boxAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: number, inh: Inherited, measuring: boolean): Atom & { width: number } {
@@ -538,7 +560,7 @@ function boxAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: number, inh
   // Drawn at the origin into lists of its own, then moved to its place on the line.
   const outer = { ...ctx };
   Object.assign(ctx, { prims: [], avoid: [], breaks: [], paragraphs: [], repeats: [], headings: [], anchors: [], keepFrom: null });
-  const block: Computed = { ...s, display: s.display === "inline-flex" ? "flex" : s.display === "inline-table" ? "table" : "block" };
+  const block: Computed = { ...s, display: blockified(s.display) };
   const r = layoutBox(ctx, el, block, 0, e.mt, width, inh, { width: width - e.ml - e.mr, root: true });
   const { prims, headings, anchors } = ctx;
   Object.assign(ctx, {
@@ -553,11 +575,7 @@ function boxAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: number, inh
     ...seat(s, height, r.baseline ?? height),
     draw(x, y) {
       for (const p of prims) {
-        if ("x" in p) {
-          p.x += x;
-          p.y += y;
-          if (p.type === "text") p.baseline += y;
-        }
+        shiftPrim(p, x, y);
         ctx.prims.push(p);
       }
       for (const h of headings) ctx.headings.push({ ...h, y: h.y + y });

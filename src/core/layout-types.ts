@@ -171,7 +171,12 @@ export type ShadowPrim = Rect & {
   dx: number;
   dy: number;
   /** spread plus the layer's growth beyond the box, in px (negative shrinks) */
-  layers: { grow: number; alpha: number }[];
+  layers: {
+    grow: number;
+    alpha: number;
+    /** the layer's own corner radius in px, instead of the element's grown by `grow` */
+    round?: number;
+  }[];
   color: Rgba;
   alpha: number;
   /**

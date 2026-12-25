@@ -36,7 +36,7 @@ import {
   type Radii,
 } from "./layout-math.js";
 import type { AvoidBand } from "./page-breaker.js";
-import { parseSvgPath, type PathSegment } from "./svg-path.js";
+import { parseSvgPath, shapeToPath, type PathSegment } from "./svg-path.js";
 import { markerFor, ordinalOf } from "./markers.js";
 import type { StructTag } from "./tagging.js";
 import { mayNeedRaster, parseTextShadow, rasterizeShadows, rasterizeWord, type Shadow } from "./raster-text.js";
@@ -1075,59 +1075,12 @@ export async function analyzeLayout(
     p[1] * c[4] + p[3] * c[5] + p[5],
   ];
 
-  function shapePath(el: Element): string | null {
-    const num = (name: string) => parseFloat(el.getAttribute(name) ?? "0") || 0;
-    switch (el.localName.toLowerCase()) {
-      case "path":
-        return el.getAttribute("d");
-      case "circle": {
-        const cx = num("cx"),
-          cy = num("cy"),
-          r = num("r");
-        return r > 0
-          ? `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0z`
-          : null;
-      }
-      case "ellipse": {
-        const cx = num("cx"),
-          cy = num("cy"),
-          rx = num("rx"),
-          ry = num("ry");
-        return rx > 0 && ry > 0
-          ? `M${cx - rx} ${cy}a${rx} ${ry} 0 1 0 ${2 * rx} 0a${rx} ${ry} 0 1 0 ${-2 * rx} 0z`
-          : null;
-      }
-      case "rect": {
-        const x = num("x"),
-          y = num("y"),
-          w = num("width"),
-          h = num("height");
-        if (w <= 0 || h <= 0) return null;
-        let rx = el.hasAttribute("rx") ? num("rx") : num("ry");
-        let ry = el.hasAttribute("ry") ? num("ry") : rx;
-        rx = Math.min(rx, w / 2);
-        ry = Math.min(ry, h / 2);
-        if (!rx || !ry) return `M${x} ${y}h${w}v${h}h${-w}z`;
-        return `M${x + rx} ${y}h${w - 2 * rx}a${rx} ${ry} 0 0 1 ${rx} ${ry}v${h - 2 * ry}a${rx} ${ry} 0 0 1 ${-rx} ${ry}h${-(w - 2 * rx)}a${rx} ${ry} 0 0 1 ${-rx} ${-ry}v${-(h - 2 * ry)}a${rx} ${ry} 0 0 1 ${rx} ${-ry}z`;
-      }
-      case "line":
-        return `M${num("x1")} ${num("y1")}L${num("x2")} ${num("y2")}`;
-      case "polyline":
-      case "polygon": {
-        const pts = (el.getAttribute("points") ?? "")
-          .trim()
-          .split(/[\s,]+/)
-          .map(Number);
-        if (pts.length < 4 || pts.some((n) => !Number.isFinite(n))) return null;
-        let d = `M${pts[0]} ${pts[1]}`;
-        for (let i = 2; i + 1 < pts.length; i += 2)
-          d += `L${pts[i]} ${pts[i + 1]}`;
-        return el.localName.toLowerCase() === "polygon" ? `${d}z` : d;
-      }
-      default:
-        return null;
-    }
-  }
+  const shapePath = (el: Element): string | null =>
+    shapeToPath(
+      el.localName.toLowerCase(),
+      (name) => el.getAttribute(name),
+      (name) => parseFloat(el.getAttribute(name) ?? "0") || 0,
+    );
 
   /** Converts an inline <svg> to vector shapes, or returns null when it uses something unsupported. */
   function buildVector(

@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **HTML to PDF with no browser at all.** `htmlToPdf(html, { data })` from the new
-  `@kaisarsofi/html-to-pdf/lite` entry point lays out HTML and simple CSS itself: text, lists,
-  tables, flexbox, images, `@page`, page breaks. For invoices, quotes, statements and itineraries made
+  `@kaisarsofi/html-to-pdf/lite` entry point lays out HTML and everyday CSS itself: text, lists,
+  tables, flexbox, grid, images, SVG, gradients, box shadows, `@page`, page breaks. For invoices, quotes, statements and itineraries made
   on a server. With `{{ }}` templates, four examples, and `warnings` for what it does not support. Its
   layout is tested word by word against Chrome's. See [docs/lite.md](./docs/lite.md).
 - **A ready-made server endpoint.** `createPdfHandler()` (web `Request` → `Response`: Next.js, Hono,

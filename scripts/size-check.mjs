@@ -20,7 +20,7 @@ const BUDGETS = {
   'server': ['src/server.ts', 210],
   'react': ['src/react.ts', 235],
   'react-lazy': ['src/react-lazy.ts', 5],
-  'lite': ['src/lite.ts', 230],
+  'lite': ['src/lite.ts', 250],
   'injected measure script': ['src/headless/page-entry.ts', 35],
 };
 

@@ -1,8 +1,9 @@
 # Lite: HTML to PDF with no browser at all
 
-`@kaisarsofi/html-to-pdf/lite` turns HTML and simple CSS into a PDF on a server. No headless Chrome,
+`@kaisarsofi/html-to-pdf/lite` turns HTML and everyday CSS into a PDF on a server. No headless Chrome,
 no user's browser, no native module, no network. It is for documents you write yourself: invoices,
-quotes, statements, receipts, itineraries, letters.
+quotes, statements, receipts, itineraries, letters. Tables, flexbox, grid, gradients, shadows and SVG
+charts and icons included.
 
 ```ts
 import { htmlToPdf } from '@kaisarsofi/html-to-pdf/lite';
@@ -24,8 +25,8 @@ const { bytes, pageCount, warnings } = await htmlToPdf(
 Works in Node 18+, Bun, Deno, serverless functions and edge runtimes.
 
 **Lite or full?** Lite knows the part of CSS listed below and nothing else. If the page already
-exists in a browser, or needs grid, SVG, gradients or shadows, use [the full mode](./server.md): it
-copies what the browser shows.
+exists in a browser, or needs positioned elements, transforms or JavaScript charts, use
+[the full mode](./server.md): it copies what the browser shows.
 
 ## In an endpoint
 
@@ -59,7 +60,7 @@ Four templates to start from, each with sample data, are in
 |---|---|
 | `data` | Fills `{{ }}` in the HTML (below). Without it, `{{` is ordinary text |
 | `css` | More CSS, after the document's own `<style>` |
-| `images` | Images by `src`: `{ 'logo.png': bytes }`, or `async (src) => bytes` |
+| `images` | Images by `src`: `{ 'logo.png': bytes }`, or `async (src) => bytes`. PNG, JPEG or SVG |
 | `fonts`, `fallbackFonts` | `[{ family, bytes, weight?, style? }]`: TTF, OTF, WOFF or WOFF2, static or variable |
 | `page` | Size, margins, header, footer and page numbers, as [everywhere else](./configuration.md) |
 | `metadata`, `links`, `outline`, `tagged`, `protect` | As everywhere else |
@@ -89,13 +90,17 @@ Values are printed as given, so format money and dates first. Any other template
 | **Text** | `font-family` `-size` `-weight` `-style`, small caps, `color`, `line-height`, `letter-spacing`, `word-spacing`, `text-align` (with justify), `text-indent`, `text-transform`, `text-decoration`, `white-space`, `vertical-align` |
 | **Boxes** | `margin` (with collapsing and `auto`), `padding`, `border`, `border-radius`, `background-color`, `width`, `height`, `min-` and `max-`, `box-sizing`, `opacity`, `display: block`, `inline-block`, `none` |
 | **Tables** | Column widths from the content, in px or in %; `colspan`, `rowspan`, `border-collapse`, `border-spacing`, `vertical-align`, `caption`; `thead` repeats on every page |
-| **Flexbox** | Rows and columns, `gap`, `flex-grow` `-shrink` `-basis`, wrapping, `justify-content`, `align-items`, `align-self`, `order`, `margin: auto` |
+| **Flexbox** | Rows and columns, `gap`, `flex-grow` `-shrink` `-basis`, wrapping, `justify-content`, `align-items`, `align-self`, `order`, `margin: auto`. Cards in a row are equally tall |
+| **Grid** | `grid-template-columns` `-rows` `-areas` with px, %, `fr`, `auto`, `minmax()`, `fit-content()`, `repeat()` with `auto-fill` and `auto-fit`; placement by line, `span`, name or area; `grid-auto-flow`, `-rows`, `-columns`; `gap`; `justify-` and `align-` `items`, `self` and `content` |
+| **Gradients** | Linear, radial, conic and repeating, in several layers. Text with `background-clip: text` gets one colour, the average |
+| **Shadows** | `box-shadow`, several at once, with blur and spread. Not `inset` |
+| **SVG** | Inline or as an image, drawn as vectors with real text: shapes, paths, groups, transforms, `use` and `symbol`, `viewBox`, gradients, clip paths, `text` and `tspan`, dashes, CSS classes. Not masks, filters, patterns, markers or animations |
 | **Pages** | `@page` size and margins, `break-before`, `break-after`, `break-inside: avoid`. Lines, short rows and images are never cut; a heading stays with what follows it |
-| **Images** | PNG and JPEG, with `object-fit` and rounded corners |
+| **Images** | PNG, JPEG and SVG, with `object-fit` and rounded corners. `overflow: hidden` with rounded corners cuts what is inside |
 | **Units** | px, pt, pc, mm, cm, in, em, rem, % |
 
-**Not supported:** grid, floats, positioning, transforms, shadows, gradients (drawn as their first
-colour), background images, SVG, form fields, multiple columns, `::before` and `::after`, JavaScript,
+**Not supported:** floats, positioning, transforms (outside SVG), background images other than
+gradients, inset shadows, `text-shadow`, form fields, subgrid, multiple columns, `::before` and `::after`, JavaScript,
 `<link>` style sheets, right-to-left scripts. What was left out of your document is listed in
 `warnings`; look at them once while you write a template. `::before`, `::after` and unknown properties
 are skipped silently.
@@ -124,8 +129,8 @@ can't. For Chinese, Japanese, Korean, Thai or symbols such as ✓, pass a font t
 
 ## How close is it to a browser?
 
-The tests lay out 51 documents, the four templates among them, with this engine and with Chrome, and
-every word must land within 2 px. Differences to expect: no kerning, and Chrome may use another
+The tests lay out 66 documents, the four templates among them, with this engine and with Chrome, and
+every word must land within 2 px. Gradients, shadows and SVG are compared with Chrome as pictures. Differences to expect: no kerning, and Chrome may use another
 font on your machine than the PDF does (Arial against Helvetica, say).
 
 Measured on an Apple laptop: the invoice takes about 10 ms and is 4 KB; a table of 10,000 rows

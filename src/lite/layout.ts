@@ -14,9 +14,11 @@ import {
   inheritedBy,
   insertAll,
   isBlock,
+  isReplaced,
   lengthOf,
   num,
   placed,
+  radiiOf,
   textStyleOf,
   textTag,
   textWidth,
@@ -26,15 +28,17 @@ import {
 } from "./context.js";
 import type { Computed } from "./css.js";
 import { flexWidths, layoutFlex } from "./flex.js";
+import { gridWidths, layoutGrid } from "./grid.js";
 import type { LiteElement, LiteNode } from "./html.js";
 import { collect, imageAtom, isInline, layoutLines, tokenWidths } from "./inline.js";
 import type { Measurer } from "./fonts.js";
+import { textFill, cssColor } from "./paint.js";
 import { collapseBorders, layoutTable, tableWidths } from "./table.js";
 
 /** Two vertical margins that touch: the larger one, less any negative one. */
 const collapse = (a: number, b: number) => Math.max(a, b, 0) + Math.min(a, b, 0);
 
-const isFlow = (s: Computed) => !/^(table|flex|inline)/.test(s.display ?? "block");
+const isFlow = (s: Computed) => !/^(table|flex|grid|inline)/.test(s.display ?? "block");
 
 /** The children that take part in layout: whitespace between blocks does not. */
 export function flowChildren(ctx: Ctx, el: LiteElement): LiteNode[] {
@@ -66,11 +70,12 @@ export function contentWidths(ctx: Ctx, el: LiteElement, s: Computed): Widths {
   const hit = ctx.widths.get(el);
   if (hit) return hit;
   let out: Widths;
-  if (el.tag === "img") {
+  if (isReplaced(el)) {
     const image = imageAtom(ctx, el, bare(s), 0, 1, true);
     out = { min: image?.min ?? 0, max: image?.width ?? 0 };
   } else if (s.display === "table" || s.display === "inline-table") out = tableWidths(ctx, el, s);
   else if (s.display === "flex" || s.display === "inline-flex") out = flexWidths(ctx, el, s);
+  else if (s.display === "grid" || s.display === "inline-grid") out = gridWidths(ctx, el, s);
   else {
     out = { min: 0, max: 0 };
     let inline: LiteNode[] = [];
@@ -132,24 +137,28 @@ export type BoxResult = {
   baseline: number | null;
   /** the bottom margin, joined with the last child's when nothing separates them */
   marginBottom: number;
+  /** with `how.defer`: draws the background and border, `height` tall (see `Laid.finish`) */
+  decorate?: (height: number, shift: number) => number;
 };
 
 const FORCED = /^(page|always|left|right|recto|verso)$/;
 
 /**
  * Lays out `el` with its border box's top at `y`, in a container that starts at `x` and is `width`
- * wide. `how.width` fixes the border box's width; `how.root` keeps its children's margins inside it
- * (a flex item, an inline-block).
+ * wide. `how.width` and `how.height` fix the border box's size (content may still make it taller);
+ * `how.root` keeps its children's margins inside it (a flex item, an inline-block); `how.defer`
+ * leaves the background to the caller.
  */
-export function layoutBox(ctx: Ctx, el: LiteElement, s: Computed, x: number, y: number, width: number, inh: Inherited, how: { width?: number; root?: boolean } = {}): BoxResult {
+export function layoutBox(ctx: Ctx, el: LiteElement, s: Computed, x: number, y: number, width: number, inh: Inherited, how: { width?: number; height?: number; root?: boolean; defer?: boolean } = {}): BoxResult {
   const e = edgesOf(s, width);
-  if (el.tag === "img") {
+  if (isReplaced(el)) {
     const image = imageAtom(ctx, el, bare(s), width, inh.alpha, false);
-    if (!image) return { height: 0, width: 0, baseline: null, marginBottom: 0 };
+    const nothing = { decorate: () => 0 };
+    if (!image) return { height: 0, width: 0, baseline: null, marginBottom: 0, ...nothing };
     const spare = Math.max(0, width - image.width - e.ml - e.mr);
     image.draw(x + e.ml + (s["margin-left"] === "auto" ? (s["margin-right"] === "auto" ? spare / 2 : spare) : 0), y);
     placed(ctx, y, y + image.height);
-    return { height: image.height, width: image.width, baseline: y + image.height, marginBottom: e.mb };
+    return { height: image.height, width: image.width, baseline: y + image.height, marginBottom: e.mb, ...nothing };
   }
   const inset = s["box-sizing"] === "border-box";
   const get = (k: string, pct: number | null, pad: number) => {
@@ -181,13 +190,17 @@ export function layoutBox(ctx: Ctx, el: LiteElement, s: Computed, x: number, y: 
   const cx = left + e.bl + e.pl;
   const cy = y + e.bt + e.pt;
 
+  const h = how.height !== undefined ? Math.max(0, how.height - e.v) : get("height", null, e.v), minH = get("min-height", null, e.v);
+  const atLeast = h !== null || minH !== null ? Math.max(h ?? 0, minH ?? 0) : null;
   let contentH: number;
   let baseline: number | null = null;
   let marginBottom = e.mb;
   if (s.display === "table") {
-    ({ height: contentH, baseline } = layoutTable(ctx, el, s, cx, cy, inner, own));
+    ({ height: contentH, baseline } = layoutTable(ctx, el, s, cx, cy, inner, own, atLeast));
   } else if (s.display === "flex") {
-    ({ height: contentH, baseline } = layoutFlex(ctx, el, s, cx, cy, inner, own));
+    ({ height: contentH, baseline } = layoutFlex(ctx, el, s, cx, cy, inner, own, atLeast));
+  } else if (s.display === "grid") {
+    ({ height: contentH, baseline } = layoutGrid(ctx, el, s, cx, cy, inner, own, atLeast));
   } else {
     const flows = !how.root;
     const r = layoutChildren(ctx, el, s, cx, cy, inner, own, flows && !e.bt && !e.pt);
@@ -197,14 +210,21 @@ export function layoutBox(ctx: Ctx, el: LiteElement, s: Computed, x: number, y: 
     if (flows && !e.bb && !e.pb && auto && !s["min-height"]) marginBottom = collapse(marginBottom, r.trailing);
     else contentH += Math.max(0, r.trailing);
   }
-  const h = get("height", null, e.v), minH = get("min-height", null, e.v);
-  // A table grows past its height; so does anything here, rather than spill over what follows it.
-  if (h !== null) contentH = Math.max(contentH, h);
-  if (minH !== null) contentH = Math.max(contentH, minH);
+  // Everything here grows past its height, rather than spill over what follows it.
+  if (atLeast !== null) contentH = Math.max(contentH, atLeast);
   const height = contentH + e.v;
   const outer = inner + e.h;
 
-  insertAll(ctx, [{ at, prims: decorationOf(ctx, s, left, y, outer, height, own.alpha) }]);
+  // `overflow: hidden` matters for rounded corners, which cut what is inside.
+  const cut = /^(hidden|clip)/.test(s.overflow ?? "") && ctx.prims.length > at ? radiiOf(s, outer, height) : null;
+  if (cut) ctx.prims.push({ type: "clip-end" });
+  const decorate = (tall: number, shift: number): number => {
+    const prims = decorationOf(ctx, s, left, y, outer, tall, own.alpha);
+    if (cut) prims.push({ type: "clip-start", x: left, y, w: outer, h: tall, radii: radiiOf(s, outer, tall) });
+    insertAll(ctx, [{ at: at + shift, prims }]);
+    return prims.length;
+  };
+  if (!how.defer) decorate(height, 0);
   if (s.display === "list-item") marker(ctx, el, s, cx, baseline, own);
   if (/^avoid/.test(s["break-inside"] ?? "")) ctx.avoid.push({ top: y, bottom: y + height });
   if (/^h[1-6]$/.test(el.tag)) {
@@ -213,7 +233,7 @@ export function layoutBox(ctx: Ctx, el: LiteElement, s: Computed, x: number, y: 
   }
   if (/^h[1-6]$/.test(el.tag) || /^avoid/.test(s["break-after"] ?? "")) ctx.keepFrom = y;
   if (FORCED.test(s["break-after"] ?? "")) ctx.breaks.push(y + height);
-  return { height, width: outer, baseline, marginBottom };
+  return { height, width: outer, baseline, marginBottom, decorate };
 }
 
 const textOf = (n: LiteNode): string => (n.kind === "text" ? n.text : n.children.map(textOf).join(""));
@@ -253,7 +273,7 @@ export function layoutChildren(ctx: Ctx, el: LiteElement, s: Computed, x: number
     cursor += above === null ? (joinTop ? 0 : top) : collapse(above, top);
     const r = layoutBox(ctx, c, cs, x, cursor, width, inh);
     baseline ??= r.baseline;
-    if (r.height === 0 && isFlow(cs) && c.tag !== "img") {
+    if (r.height === 0 && isFlow(cs) && !isReplaced(c)) {
       // An empty block takes no room: the margins around it meet through it.
       cursor = before.cursor;
       above = before.above === null ? null : collapse(collapse(before.above, top), r.marginBottom);
@@ -335,6 +355,23 @@ function marker(ctx: Ctx, el: LiteElement, s: Computed, x: number, baseline: num
 
 // ---- the document ----------------------------------------------------------------------------
 
+/** `background-clip: text`: the text is drawn in one colour that stands in for the background's. */
+function colorClippedText(styles: Map<LiteElement, Computed>): void {
+  for (const [el, s] of styles) {
+    if (!/text/.test(s["background-clip"] ?? s["-webkit-background-clip"] ?? "")) continue;
+    const fill = textFill(s);
+    if (!fill) continue;
+    const before = s.color;
+    const visit = (e: LiteElement) => {
+      const own = styles.get(e)!;
+      if (own.color !== before) return;
+      own.color = cssColor(fill);
+      for (const c of e.children) if (c.kind === "element") visit(c);
+    };
+    visit(el);
+  }
+}
+
 /** Lays out the whole document at `width` CSS px. */
 export function layoutDocument(
   root: LiteElement,
@@ -343,11 +380,13 @@ export function layoutDocument(
   width: number,
   images: Map<string, Uint8Array>,
   tagged: boolean,
+  svgs: Map<string, LiteElement> = new Map(),
 ): { layout: Layout; warnings: string[] } {
   const ctx: Ctx = {
     m, styles, images, prims: [], avoid: [], breaks: [], paragraphs: [], repeats: [], headings: [], anchors: [],
-    warnings: new Set(), keepFrom: null, tags: tagged ? [] : null, tagOf: new Map(), widths: new Map(), collapsed: new Map(),
+    warnings: new Set(), keepFrom: null, tags: tagged ? [] : null, tagOf: new Map(), widths: new Map(), collapsed: new Map(), svgs, relayouts: 0,
   };
+  colorClippedText(styles);
   for (const [el, s] of [...styles]) if (/table$/.test(s.display ?? "") && s["border-collapse"] === "collapse") collapseBorders(ctx, el, s);
   const r = layoutBox(ctx, root, styles.get(root)!, 0, 0, width, PLAIN, { width, root: true });
 

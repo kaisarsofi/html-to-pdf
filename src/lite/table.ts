@@ -280,7 +280,7 @@ function columnWidths(g: Grid, room: number): number[] {
 const NO_BORDERS: Computed = { "border-top-style": "none", "border-right-style": "none", "border-bottom-style": "none", "border-left-style": "none" };
 
 /** Lays out the rows in a content box at (x, y), `width` wide. */
-export function layoutTable(ctx: Ctx, table: LiteElement, s: Computed, x: number, y: number, width: number, inh: Inherited): { height: number; baseline: number | null } {
+export function layoutTable(ctx: Ctx, table: LiteElement, s: Computed, x: number, y: number, width: number, inh: Inherited, atLeast: number | null = null): { height: number; baseline: number | null } {
   const g = gridOf(ctx, table, s);
   const { rows, columns, spacing, rowSpacing } = g;
   const shared = s["border-collapse"] === "collapse";
@@ -347,6 +347,15 @@ export function layoutTable(ctx: Ctx, table: LiteElement, s: Computed, x: number
     const missing = p.want - have - rowSpacing * (rowspan - 1);
     if (missing <= 0) continue;
     for (let k = r; k < r + rowspan; k++) heights[k]! += have ? (missing * heights[k]!) / have : missing / rowspan;
+  }
+
+  // A table taller than its rows makes them taller, the body's before the others.
+  const extra = (atLeast ?? 0) - (top - y) - sum(heights) - rowSpacing * (rows.length + 1);
+  if (extra > 0) {
+    const body = rows.map((_, r) => r).filter((r) => rows[r]!.kind === "body");
+    const grow = body.length ? body : rows.map((_, r) => r);
+    const total = grow.reduce((a, r) => a + heights[r]!, 0);
+    for (const r of grow) heights[r]! += total ? (extra * heights[r]!) / total : extra / grow.length;
   }
 
   const tops: number[] = [];

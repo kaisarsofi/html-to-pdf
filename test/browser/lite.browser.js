@@ -3,8 +3,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { launch, openPage, ENGINE } from './harness.js';
-import { BASE, CASES } from './lite-cases.js';
-import { fillTemplate, layoutHtml } from '../../dist/lite.js';
+import { BASE, CASES, PAINT } from './lite-cases.js';
+import { fillTemplate, htmlToPdf, layoutHtml } from '../../dist/lite.js';
 
 const WIDTH = 680; // CSS px
 const FONTS = [400, 500, 600, 700]
@@ -80,7 +80,8 @@ before(async () => {
 after(() => browser?.close());
 
 /** Tables WebKit sizes unlike Chrome, which the engine follows. */
-const CHROME_ONLY = new Set(['table auto', 'table spans', 'column shares']);
+// ('svg text': WebKit draws it in the same place, but reports other positions.)
+const CHROME_ONLY = new Set(['table auto', 'table spans', 'column shares', 'svg text']);
 
 for (const [name, body] of Object.entries(CASES)) {
   test(`lite lays out like ${ENGINE}: ${name}`, { skip: ENGINE !== 'chromium' && CHROME_ONLY.has(name) }, async () => {
@@ -103,5 +104,50 @@ for (const name of ['invoice', 'quote', 'statement', 'itinerary']) {
     const [lite, real] = [await liteWords(filled), await browserWords(page)];
     await page.context().close();
     assert.deepEqual(differences(lite, real), []);
+  });
+}
+
+for (const [name, body] of Object.entries(PAINT)) {
+  test(`lite draws like chromium: ${name}`, { skip: ENGINE !== 'chromium' }, async () => {
+    const page = await openPage(browser, '/lite.html', { html: `<!doctype html><style>body{margin:0;background:#fff}</style>${body}`, viewport: { width: WIDTH, height: 320 } });
+    const shot = await page.screenshot();
+    const { bytes, warnings } = await htmlToPdf(body, { page: { size: { width: WIDTH * 0.75, height: 240 }, margin: 0 } });
+    assert.deepEqual(warnings, []);
+    const worst = await page.evaluate(
+      async ({ pdf, png }) => {
+        const pdfjs = await import('/node_modules/pdfjs-dist/build/pdf.mjs');
+        pdfjs.GlobalWorkerOptions.workerSrc = '/node_modules/pdfjs-dist/build/pdf.worker.mjs';
+        const raw = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
+        const doc = await pdfjs.getDocument({ data: raw(pdf), verbosity: 0 }).promise;
+        const p = await doc.getPage(1);
+        const viewport = p.getViewport({ scale: 4 / 3 });
+        const canvas = Object.assign(document.createElement('canvas'), { width: viewport.width, height: viewport.height });
+        await p.render({ canvasContext: canvas.getContext('2d'), canvas, viewport }).promise;
+        const real = Object.assign(document.createElement('canvas'), { width: canvas.width, height: canvas.height });
+        const img = new Image();
+        img.src = `data:image/png;base64,${png}`;
+        await img.decode();
+        real.getContext('2d').drawImage(img, 0, 0);
+        // By the average colour of 8 x 8 px, so that how edges are smoothed does not count.
+        const data = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        const [a, b] = [data(canvas), data(real)];
+        let max = { diff: 0 };
+        for (let y = 0; y + 8 <= canvas.height; y += 8) {
+          for (let x = 0; x + 8 <= canvas.width; x += 8) {
+            const sum = [0, 0, 0];
+            for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) for (let c = 0; c < 3; c++) {
+              const k = ((y + j) * canvas.width + x + i) * 4 + c;
+              sum[c] += a[k] - b[k];
+            }
+            const diff = Math.max(...sum.map((v) => Math.abs(v) / 64));
+            if (diff > max.diff) max = { diff: Math.round(diff), x, y };
+          }
+        }
+        return max;
+      },
+      { pdf: Buffer.from(bytes).toString('base64'), png: shot.toString('base64') },
+    );
+    await page.context().close();
+    assert.ok(worst.diff <= 24, `differs by ${worst.diff} of 255 at ${worst.x}, ${worst.y}`);
   });
 }

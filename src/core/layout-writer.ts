@@ -650,6 +650,11 @@ export async function writeLayoutPdf(
             h: p.h + g * 2,
           });
           if (shape.w <= 0 || shape.h <= 0) continue;
+          const corner = layer.round === undefined ? null : Math.min(layer.round, p.w / 2 + g, p.h / 2 + g);
+          const radii =
+            corner === null
+              ? growRadii(p.radii ?? ZERO_RADII, g)
+              : { tl: { x: corner, y: corner }, tr: { x: corner, y: corner }, br: { x: corner, y: corner }, bl: { x: corner, y: corner } };
           ops.push(
             pushGraphicsState(),
             ...withAlpha(page, p.alpha * layer.alpha),
@@ -658,7 +663,7 @@ export async function writeLayoutPdf(
               shape.yb,
               shape.w,
               shape.h,
-              scaleRadii(growRadii(p.radii ?? ZERO_RADII, g), k),
+              scaleRadii(radii, k),
             ),
             // An opaque element covers its own box, so the layer is only a ring around it.
             ...(p.cutout ? [] : holePath),

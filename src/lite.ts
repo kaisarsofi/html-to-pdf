@@ -23,7 +23,7 @@ import { parseHtml, type LiteElement } from "./lite/html.js";
 import { layoutDocument } from "./lite/layout.js";
 import { fillTemplate } from "./lite/template.js";
 
-/** An image's bytes (PNG or JPEG) by its `src`, or null when there is none. */
+/** An image's bytes (PNG, JPEG or SVG) by its `src`, or null when there is none. */
 export type LiteImageSource =
   | Record<string, Uint8Array>
   | ((src: string) => Uint8Array | null | undefined | Promise<Uint8Array | null | undefined>);
@@ -74,6 +74,12 @@ export async function layoutHtml(html: string, options: LiteOptions = {}) {
   const sheets = [...doc.styles, ...(options.css ? [options.css] : [])].map((css) => parseStyleSheet(css));
   const styles = cascade(doc.root, [(browserSheet ??= parseStyleSheet(USER_AGENT_CSS)), ...sheets]);
 
+  const { images, svgs } = await loadImages(doc.root, options.images);
+  for (const svg of svgs.values()) {
+    // A picture has only its own styles, and its text must be measured like any other.
+    for (const [el, style] of cascade(svg.root, [browserSheet, ...svg.styles.map((css) => parseStyleSheet(css))])) styles.set(el, style);
+  }
+
   const warnings: string[] = [];
   if (doc.stylesheetLinks.length) warnings.push("html-to-pdf: <link> style sheets are not loaded; pass their text as `css`");
   warnings.push(...unsupported(doc.root, styles));
@@ -90,7 +96,8 @@ export async function layoutHtml(html: string, options: LiteOptions = {}) {
     ...(options.fontkit ? { fontkit: options.fontkit } : {}),
     ...(options.bundledFallbackFont === false ? { bundledFallback: false } : {}),
   });
-  await m.prepare(textByFont(doc.root, styles, (s) => fontOf(m, s)));
+  const font = (s: Computed) => fontOf(m, s);
+  await m.prepare([doc, ...svgs.values()].flatMap(({ root }) => textByFont(root, styles, font)));
   if (m.missing.size) {
     warnings.push(`html-to-pdf: no font was given for ${[...m.missing].map((f) => `"${f}"`).join(", ")}; the next family in the list, or a built-in font, is used. Pass it in \`fonts\`.`);
   }
@@ -112,16 +119,17 @@ export async function layoutHtml(html: string, options: LiteOptions = {}) {
     throw new Error("html-to-pdf: the page's margins leave no room for content");
   }
 
-  const images = await loadImages(doc.root, options.images);
-  const { layout, warnings: found } = layoutDocument(doc.root, styles, m, width, images, cfg.tagged);
+  const { layout, warnings: found } = layoutDocument(doc.root, styles, m, width, images, cfg.tagged, new Map([...svgs].map(([src, { svg }]) => [src, svg])));
   warnings.push(...found.map((w) => `html-to-pdf: ${w}`));
 
   return { layout, cfg, m, doc, warnings };
 }
 
-function* elementsOf(root: LiteElement): Generator<LiteElement> {
+/** `root` and everything in it; without what is inside each <svg>, if `htmlOnly`. */
+function* elementsOf(root: LiteElement, htmlOnly = false): Generator<LiteElement> {
   yield root;
-  for (const c of root.children) if (c.kind === "element") yield* elementsOf(c);
+  if (htmlOnly && root.tag === "svg") return;
+  for (const c of root.children) if (c.kind === "element") yield* elementsOf(c, htmlOnly);
 }
 
 /** Every character of the document, by the font it is set in. */
@@ -143,34 +151,49 @@ function textByFont(root: LiteElement, styles: Map<LiteElement, Computed>, font:
   return [...found.values()].map(({ style, chars }) => ({ style, text: [...chars].join("").replace(/[\s\u00ad\u200b]/g, " ") }));
 }
 
-const DATA_URL = /^data:[^,]*;base64,/i;
+const DATA_URL = /^data:/i;
 
-function fromBase64(url: string): Uint8Array | null {
+function fromDataUrl(url: string): Uint8Array | null {
   try {
-    const binary = atob(decodeURIComponent(url.slice(url.indexOf(",") + 1)).replace(/\s/g, ""));
-    return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const comma = url.indexOf(",");
+    const body = decodeURIComponent(url.slice(comma + 1));
+    if (!/;base64$/i.test(url.slice(0, comma).trim())) return new TextEncoder().encode(body);
+    return Uint8Array.from(atob(body.replace(/\s/g, "")), (c) => c.charCodeAt(0));
   } catch {
     return null;
   }
 }
 
-async function loadImages(root: LiteElement, given: LiteImageSource | undefined): Promise<Map<string, Uint8Array>> {
+type Svg = { root: LiteElement; svg: LiteElement; styles: string[] };
+
+/** An SVG file, or null when the bytes are something else. */
+function parseSvg(bytes: Uint8Array): Svg | null {
+  if (!/<svg[\s>]/i.test(new TextDecoder().decode(bytes.subarray(0, 4096)))) return null;
+  const { root, styles } = parseHtml(new TextDecoder().decode(bytes));
+  for (const el of elementsOf(root)) if (el.tag === "svg") return { root, svg: el, styles };
+  return null;
+}
+
+async function loadImages(root: LiteElement, given: LiteImageSource | undefined): Promise<{ images: Map<string, Uint8Array>; svgs: Map<string, Svg> }> {
   const srcs = new Set<string>();
   for (const el of elementsOf(root)) if (el.tag === "img" && el.attrs.src) srcs.add(el.attrs.src);
-  const out = new Map<string, Uint8Array>();
+  const images = new Map<string, Uint8Array>();
+  const svgs = new Map<string, Svg>();
   await Promise.all(
     [...srcs].map(async (src) => {
       let bytes: Uint8Array | null | undefined;
-      if (typeof given === "function") {
-        // A data: URL is only the function's business if it cannot be read here.
-        bytes = DATA_URL.test(src) ? fromBase64(src) : await given(src);
-      } else if (given && Object.prototype.hasOwnProperty.call(given, src)) bytes = given[src];
-      else if (DATA_URL.test(src)) bytes = fromBase64(src);
+      if (given && typeof given !== "function" && Object.prototype.hasOwnProperty.call(given, src)) bytes = given[src];
+      else if (DATA_URL.test(src)) bytes = fromDataUrl(src);
+      else if (typeof given === "function") bytes = await given(src);
+      if (!bytes?.byteLength) return;
       // A copy: a Node Buffer shares its memory, and pdf-lib reads a JPEG's from the start.
-      if (bytes?.byteLength) out.set(src, new Uint8Array(bytes));
+      const copy = new Uint8Array(bytes);
+      const svg = copy[0] === 0x89 || copy[0] === 0xff ? null : parseSvg(copy);
+      if (svg) svgs.set(src, svg);
+      else images.set(src, copy);
     }),
   );
-  return out;
+  return { images, svgs };
 }
 
 /** `@font-face` rules whose file is inside the CSS, as a `data:` URL. */
@@ -180,7 +203,7 @@ function embeddedFaces(faces: FontFace[], given: FontSource[]): FontSource[] {
   for (const f of faces) {
     if (names.has(f.family.toLowerCase())) continue;
     const url = /url\(\s*["']?(data:[^"')]+)["']?\s*\)/i.exec(f.src)?.[1];
-    const bytes = url ? fromBase64(url) : null;
+    const bytes = url ? fromDataUrl(url) : null;
     if (bytes) out.push({ family: f.family, bytes, ...(f.weight ? { weight: f.weight } : {}), ...(f.style?.startsWith("italic") ? { style: "italic" as const } : {}) });
   }
   return out;
@@ -204,21 +227,20 @@ function pageRule(sheets: StyleSheet[]): Parameters<typeof withPageRule>[1] {
   return out;
 }
 
-const LEFT_OUT = new Set(["svg", "canvas", "video", "iframe", "object", "embed", "input", "select"]);
+const LEFT_OUT = new Set(["canvas", "video", "iframe", "object", "embed", "input", "select"]);
 
 /** What the document asks for that this engine does not do, once each. */
 function unsupported(root: LiteElement, styles: Map<LiteElement, Computed>): string[] {
   const css = new Set<string>();
   const tags = new Set<string>();
   let rtl = false;
-  for (const el of elementsOf(root)) {
+  for (const el of elementsOf(root, true)) {
     if (LEFT_OUT.has(el.tag)) tags.add(el.tag);
     const s = styles.get(el)!;
     if (s.display === "none") continue;
-    if (/grid$/.test(s.display ?? "")) css.add(`display: ${s.display} (laid out as blocks)`);
     if (/^(absolute|fixed|sticky)$/.test(s.position ?? "")) css.add(`position: ${s.position} (left in the flow)`);
     if (/^(left|right)$/.test(s.float ?? "")) css.add("float (use display: flex)");
-    for (const k of ["transform", "box-shadow", "text-shadow", "filter", "clip-path", "column-count", "columns", "writing-mode"]) {
+    for (const k of ["transform", "text-shadow", "filter", "clip-path", "column-count", "columns", "writing-mode"]) {
       const v = s[k];
       if (v && !/^(none|auto|1|horizontal-tb)$/.test(v)) css.add(k);
     }

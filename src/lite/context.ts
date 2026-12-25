@@ -8,6 +8,7 @@ import type { StructTag } from "../core/tagging.js";
 import { NAMED_COLORS, toPx, type Computed } from "./css.js";
 import type { FontStyle, Measurer } from "./fonts.js";
 import type { LiteElement } from "./html.js";
+import { backgroundPrims, shadowPrims } from "./paint.js";
 
 export type Widths = { min: number; max: number };
 
@@ -31,6 +32,10 @@ export type Ctx = {
   widths: Map<LiteElement, Widths>;
   /** the borders each cell of a `border-collapse: collapse` table draws */
   collapsed: Map<LiteElement, BorderSide[]>;
+  /** SVG pictures by `src`, parsed */
+  svgs: Map<string, LiteElement>;
+  /** how deep inside items being laid out again we are; past a few, they are not */
+  relayouts: number;
 };
 
 /** What a box passes to the text inside it, beyond inherited CSS. */
@@ -59,6 +64,9 @@ export const isBlock = (s: Computed): boolean => {
 };
 
 // ---- colours ---------------------------------------------------------------------------------
+
+/** Elements drawn as a picture of their own size. */
+export const isReplaced = (el: LiteElement): boolean => el.tag === "img" || el.tag === "svg";
 
 const TRANSPARENT: Rgba = { r: 0, g: 0, b: 0, a: 0 };
 
@@ -227,17 +235,15 @@ export function radiiOf(s: Computed, w: number, h: number): Radii | null {
 export function decorationOf(ctx: Ctx, s: Computed, x: number, y: number, w: number, h: number, alpha: number): Prim[] {
   if (w <= 0 || h <= 0 || s.visibility === "hidden" || s.visibility === "collapse") return [];
   const out: Prim[] = [];
-  let bg = colorOf(s["background-color"]);
-  const image = s["background-image"];
-  if (image && image !== "none") {
-    const gradient = /gradient\((.*)\)$/s.exec(image);
-    // A gradient's first colour stands in for it, so that light text on it stays readable.
-    const first = gradient ? /#[0-9a-f]{3,8}\b|(?:rgb|hsl)a?\([^)]*\)/i.exec(gradient[1]!)?.[0] ?? Object.keys(NAMED_COLORS).find((n) => new RegExp(`\\b${n}\\b`, "i").test(gradient[1]!)) : undefined;
-    if (first) bg = colorOf(first);
-    ctx.warnings.add(gradient ? "gradients are drawn as their first colour in lite mode" : "background images are not drawn in lite mode; use an <img>");
-  }
+  const box = { x, y, w, h };
   const radii = radiiOf(s, w, h);
+  // `background-clip: text` colours the text instead (see `layoutDocument`).
+  const clipped = /text/.test(s["background-clip"] ?? s["-webkit-background-clip"] ?? "");
+  const bg = clipped ? TRANSPARENT : colorOf(s["background-color"]);
+  const layers = clipped ? [] : backgroundPrims(ctx, s, box, radii, alpha);
+  out.push(...shadowPrims(ctx, s, box, radii, alpha));
   if (bg.a > 0) out.push({ type: "rect", x, y, w, h, radii, color: bg, alpha });
+  out.push(...layers);
   const current = colorOf(s.color ?? "#000");
   const sides: BorderSide[] = SIDES.map((side) => ({
     w: borderWidth(s, side),
@@ -271,16 +277,33 @@ export const mark = (ctx: Ctx): Mark => ({
   headings: ctx.headings.length, anchors: ctx.anchors.length, repeats: ctx.repeats.length,
 });
 
+/** Moves one drawing operation, with everything in it that has a position. */
+export function shiftPrim(p: Prim, dx: number, dy: number): void {
+  if (!("x" in p)) return;
+  p.x += dx;
+  p.y += dy;
+  if (p.type === "text") p.baseline += dy;
+  else if (p.type === "gradient" || p.type === "alpha-gradient") {
+    const { x0, y0, x1, y1 } = p.axis;
+    p.axis = { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy };
+  } else if (p.type === "vector") {
+    p.userToPx = { ...p.userToPx, tx: p.userToPx.tx + dx, ty: p.userToPx.ty + dy };
+  } else if (p.type === "shape-clip-start") {
+    p.segments = p.segments.map((s) =>
+      s.op === "C" ? { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy, x: s.x + dx, y: s.y + dy }
+      : s.op === "M" || s.op === "L" ? { ...s, x: s.x + dx, y: s.y + dy }
+      : s,
+    );
+  } else if (p.type === "transform-start") {
+    const [a, b, c, d, e, f] = p.matrix;
+    p.matrix = [a, b, c, d, e + dx - a * dx - c * dy, f + dy - b * dx - d * dy];
+  }
+}
+
 /** Moves everything recorded between two marks by (dx, dy). */
 export function move(ctx: Ctx, from: Mark, to: Mark, dx: number, dy: number): void {
   if (!dx && !dy) return;
-  for (let i = from.prims; i < to.prims; i++) {
-    const p = ctx.prims[i]!;
-    if (!("x" in p)) continue;
-    p.x += dx;
-    p.y += dy;
-    if (p.type === "text") p.baseline += dy;
-  }
+  for (let i = from.prims; i < to.prims; i++) shiftPrim(ctx.prims[i]!, dx, dy);
   if (!dy) return;
   for (let i = from.avoid; i < to.avoid; i++) {
     ctx.avoid[i]!.top += dy;

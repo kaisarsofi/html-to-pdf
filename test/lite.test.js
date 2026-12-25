@@ -129,9 +129,9 @@ test('fonts: given ones are used, unknown ones are named, Hindi is shaped', asyn
 });
 
 test('says what it does not support', async () => {
-  const r = await htmlToPdf('<div style="display:grid;box-shadow:0 0 2px red;background:linear-gradient(red,blue)">a<p style="position:absolute;float:left;transform:rotate(3deg)">b</p></div><svg></svg><p>שלום</p>');
+  const r = await htmlToPdf('<div style="box-shadow:inset 0 0 2px red;background:url(x.png)">a<p style="position:absolute;float:left;transform:rotate(3deg)">b</p></div><svg><rect width="9" height="9" filter="url(#f)"/></svg><canvas></canvas><p>שלום</p>');
   const all = r.warnings.join('\n');
-  for (const s of ['display: grid', 'box-shadow', 'position: absolute', 'float', 'transform', '<svg>', 'gradients', 'right-to-left']) assert.ok(all.includes(s), s);
+  for (const s of ['inset box-shadows', 'background images', 'position: absolute', 'float', 'transform', '<canvas>', 'right-to-left']) assert.ok(all.includes(s), s);
 });
 
 test('tagged, protected, metadata, outline', async () => {
@@ -166,4 +166,49 @@ test('list numbering', async () => {
   assert.deepEqual(await marks('<ol type="a" start="26"><li>x<li>y</ol>'), ['z.', 'aa.']);
   assert.deepEqual(await marks('<ol style="list-style:upper-roman"><li>x<li value="9">y</ol>'), ['I.', 'IX.']);
   assert.deepEqual(await marks('<ul><li>x</ul><ol style="list-style:none"><li>x</ol>'), []);
+});
+
+test('gradients, shadows, SVG and rounded corners are drawn, and move with their box', async () => {
+  const kinds = async (html) => (await layoutHtml(html)).layout.prims;
+  const box = (style) => `<div style="display:flex;height:200px;align-items:flex-end"><div style="width:100px;height:50px;${style}"></div></div>`;
+  const [linear] = (await kinds(box('background:linear-gradient(red,blue)'))).filter((p) => p.type === 'gradient');
+  assert.ok(Math.abs(linear.axis.y0 - linear.y) < 0.01 && Math.abs(linear.axis.y1 - linear.y - 50) < 0.01, 'the axis is the box');
+  assert.equal(linear.y, 150);
+  const [radial] = (await kinds(box('background:radial-gradient(red,blue)'))).filter((p) => p.type === 'image');
+  assert.equal(String.fromCharCode(...radial.bytes.slice(1, 4)), 'PNG');
+  const prims = await kinds(box('box-shadow:0 2px 8px #0005;background:#fff'));
+  assert.ok(prims.findIndex((p) => p.type === 'shadow') < prims.findIndex((p) => p.type === 'rect'));
+  const svg = await kinds('<div style="display:flex;height:200px;align-items:flex-end"><svg width="20" height="20" viewBox="0 0 10 10"><rect width="10" height="10"/></svg></div>');
+  const vector = svg.find((p) => p.type === 'vector');
+  assert.ok(vector.userToPx.ty > 150);
+  const cut = (await kinds('<div style="overflow:hidden;border-radius:9px"><p>x</p></div>')).map((p) => p.type);
+  assert.ok(cut.indexOf('clip-start') >= 0 && cut.indexOf('clip-start') < cut.indexOf('text') && cut.indexOf('text') < cut.indexOf('clip-end'));
+});
+
+test('an SVG image keeps its styles and text; its scripts and links do nothing', async () => {
+  const file = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="90" height="30"><style>.a{fill:#0a0}p{color:red}</style><script>x</script><rect class="a" width="9" height="9"/><image href="http://x.example/"/><text y="20">Chart label</text></svg>';
+  const r = await read('<p>Page</p><img src="a.svg">', { images: { 'a.svg': Buffer.from(file) } });
+  assert.match(r.pages[0].text, /Page.*Chart label/);
+  const { layout } = await layoutHtml('<p>Page</p><img src="a.svg">', { images: { 'a.svg': Buffer.from(file) } });
+  assert.deepEqual(layout.prims.find((p) => p.type === 'text').style.color, { r: 0, g: 0, b: 0, a: 1 }, 'its styles stay inside it');
+});
+
+test('grid rows are not cut by a page break', async () => {
+  const cell = '<div style="border:1px solid">one<br>two<br>three<br>four</div>';
+  const r = await read(`<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${cell.repeat(60)}</div>`);
+  assert.ok(r.pageCount > 1);
+  for (const p of r.pages) assert.equal(p.text.match(/one/g).length, p.text.match(/four/g).length);
+});
+
+test('hostile grids and SVGs are bounded', async () => {
+  const start = performance.now();
+  const grid = (style, items) => htmlToPdf(`<div style="display:grid;${style}">${items}</div>`);
+  await grid('grid-template-columns:repeat(999999,repeat(9999,1fr))', '<i>a</i>');
+  await grid('', '<i style="grid-row:span 9999;grid-column:span 9999">a</i>'.repeat(20));
+  await grid('grid-auto-flow:dense;grid-template-columns:repeat(9,1fr)', '<i></i>'.repeat(20000));
+  await grid('', '<i style="grid-row:99999999">a</i><i style="grid-column:99999999">b</i>');
+  await htmlToPdf('<svg><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></svg>');
+  const bomb = Array.from({ length: 20 }, (_, i) => `<g id="l${i + 1}">${`<use href="#l${i}"/>`.repeat(10)}</g>`).join('');
+  assert.match((await htmlToPdf(`<svg><rect id="l0" width="1" height="1"/>${bomb}</svg>`)).warnings.join(), /too many elements/);
+  assert.ok(performance.now() - start < 15000);
 });

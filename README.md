@@ -157,7 +157,7 @@ const { bytes } = await renderLayout(await request.arrayBuffer());
 
 ## 3. On your server, no browser at all
 
-For documents you write yourself, `/lite` lays out HTML and simple CSS on its own:
+For documents you write yourself, `/lite` lays out HTML and everyday CSS on its own:
 
 ```ts
 import { htmlToPdf } from '@kaisarsofi/html-to-pdf/lite';
@@ -174,8 +174,9 @@ const { bytes } = await htmlToPdf(
 );
 ```
 
-Tables, flexbox, lists, images, web fonts, page breaks and repeating table headers work. Grid, SVG,
-gradients and shadows don't; for those, use the setups above. The full list, and ready-made invoice,
+Tables, flexbox, grid, lists, images, SVG, gradients, shadows, web fonts, page breaks and repeating
+table headers work. Positioned elements, transforms and page JavaScript don't; for those, use the
+setups above. The full list, and ready-made invoice,
 quote, statement and itinerary templates, are in [lite.md](./docs/lite.md).
 
 ## Values only the server decides

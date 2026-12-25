@@ -27,7 +27,17 @@ const INHERITED = new Set([
   "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "letter-spacing",
   "word-spacing", "text-align", "text-transform", "white-space", "list-style-type", "visibility",
   "direction", "text-indent", "border-collapse", "border-spacing", "font-variant",
+  "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "fill-rule",
+  "clip-rule", "fill-opacity", "stroke-opacity", "text-anchor",
 ]);
+
+/** SVG's attributes that are CSS properties: `<path fill="red">`. */
+const SVG_ATTRIBUTES = [
+  "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "fill-rule",
+  "clip-rule", "fill-opacity", "stroke-opacity", "opacity", "font-family", "font-size", "font-weight",
+  "font-style", "letter-spacing", "text-anchor", "dominant-baseline", "display", "visibility", "stop-color",
+  "stop-opacity", "clip-path",
+];
 
 /** What a browser gives these elements before any style sheet. */
 export const USER_AGENT_CSS = `
@@ -40,7 +50,7 @@ thead { display: table-header-group } tbody { display: table-row-group } tfoot {
 tr { display: table-row } td, th { display: table-cell; padding: 1px } caption { display: table-caption; text-align: center }
 col, colgroup { display: none }
 th { font-weight: bold; text-align: center }
-head, script, style, template, title, meta, link, noscript, svg, canvas, video, audio, iframe, object, embed, input, select { display: none }
+head, script, style, template, title, meta, link, noscript, canvas, video, audio, iframe, object, embed, input, select { display: none }
 html, body { display: block; margin: 0 }
 h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold }
 h2 { font-size: 1.5em; margin: 0.83em 0; font-weight: bold }
@@ -67,7 +77,7 @@ a[href] { color: #0000ee; text-decoration: underline }
 hr { border-top: 1px solid #888; margin: 0.5em 0 }
 center { text-align: center }
 mark { background-color: yellow }
-img { display: inline-block }
+img, svg { display: inline-block }
 `;
 
 // ---- parsing ---------------------------------------------------------------------------------
@@ -192,12 +202,15 @@ function expand(name: string, value: string): [string, string][] {
       ];
     }
     case "background": {
-      const out: [string, string][] = [["background-color", "transparent"], ["background-image", "none"]];
-      for (const p of splitValue(value)) {
-        if (/^(url\(|[a-z-]*gradient\()/i.test(p)) out[1] = ["background-image", p];
-        else if (/^(#|rgb|hsl)/i.test(p) || NAMED_COLORS[p.toLowerCase()] || /^(transparent|currentcolor)$/i.test(p)) out[0] = ["background-color", p];
+      let color = "transparent";
+      const images: string[] = [];
+      for (const layer of splitOutside(value, ",")) {
+        for (const p of splitValue(layer)) {
+          if (/^(url\(|[a-z-]*gradient\()/i.test(p)) images.push(p);
+          else if (/^(#|rgb|hsl)/i.test(p) || NAMED_COLORS[p.toLowerCase()] || /^(transparent|currentcolor)$/i.test(p)) color = p;
+        }
       }
-      return out;
+      return [["background-color", color], ["background-image", images.length ? images.join(", ") : "none"]];
     }
     case "font": {
       // [style] [variant] [weight] size[/line-height] family
@@ -230,9 +243,37 @@ function expand(name: string, value: string): [string, string][] {
     }
     case "flex-flow":
       return splitValue(value).map((p) => [/wrap/.test(p) ? "flex-wrap" : "flex-direction", p]);
+    case "grid-gap":
     case "gap": {
       const [r, c = r] = splitValue(value);
       return [["row-gap", r!], ["column-gap", c!]];
+    }
+    case "grid-row-gap":
+    case "grid-column-gap": return [[name.slice(5), value]];
+    case "place-items":
+    case "place-content":
+    case "place-self": {
+      const [a, j = a] = splitValue(value);
+      return [[`align-${name.slice(6)}`, a!], [`justify-${name.slice(6)}`, j!]];
+    }
+    case "grid-row":
+    case "grid-column":
+    case "grid-area": {
+      const p = splitOutside(value, "/").map((v) => v.trim());
+      // A line or area name given once stands for both ends.
+      const or = (v: string | undefined, start: string | undefined) => v ?? (start && !/^(auto|span\b.*|[-+\d].*)$/.test(start) ? start : "auto");
+      if (name !== "grid-area") return [[`${name}-start`, p[0]!], [`${name}-end`, or(p[1], p[0])]];
+      return [
+        ["grid-row-start", p[0]!], ["grid-column-start", or(p[1], p[0])],
+        ["grid-row-end", or(p[2], p[0])], ["grid-column-end", or(p[3], p[1] ?? p[0])],
+      ];
+    }
+    case "grid":
+    case "grid-template": {
+      const [rows = "none", cols = "none"] = splitOutside(value, "/").map((v) => v.trim());
+      const areas = rows.match(/"[^"]*"|'[^']*'/g);
+      const sizes = rows.replace(/"[^"]*"|'[^']*'/g, " ").trim();
+      return [["grid-template-columns", cols], ["grid-template-rows", sizes || "none"], ["grid-template-areas", areas ? areas.join(" ") : "none"]];
     }
     case "page-break-before":
     case "page-break-after":
@@ -516,7 +557,8 @@ export function cascade(root: LiteElement, sheets: StyleSheet[]): Map<LiteElemen
   const out = new Map<LiteElement, Computed>();
   let rem = 16;
 
-  const visit = (el: LiteElement, parent: Computed) => {
+  const visit = (el: LiteElement, parent: Computed, inSvg: boolean) => {
+    inSvg ||= el.tag === "svg";
     const hits = rulesFor(el);
     const inline = el.attrs.style ? parseDeclarations(el.attrs.style) : null;
     // In the order they win: the browser's, attributes, author rules, the style attribute, then
@@ -527,6 +569,7 @@ export function cascade(root: LiteElement, sheets: StyleSheet[]): Map<LiteElemen
     };
     for (const h of hits) if (h.origin === 0) take(h.rule.declarations, false);
     layers.push(...Object.entries(attributeStyles(el)));
+    if (inSvg) for (const k of SVG_ATTRIBUTES) if (el.attrs[k]) layers.push([k, el.attrs[k]!]);
     for (const h of hits) if (h.origin === 1) take(h.rule.declarations, false);
     if (inline) take(inline, false);
     for (const h of hits) take(h.rule.declarations, true);
@@ -565,9 +608,9 @@ export function cascade(root: LiteElement, sheets: StyleSheet[]): Map<LiteElemen
       if (v && /(em|%)$/.test(v)) computed[k] = `${toPx(v, px, px) ?? px}px`;
     }
     out.set(el, computed);
-    for (const child of el.children) if (child.kind === "element") visit(child, computed);
+    for (const child of el.children) if (child.kind === "element") visit(child, computed, inSvg);
   };
-  visit(root, { "font-size": "16px", color: "#000", "font-family": "sans-serif", "line-height": "normal" });
+  visit(root, { "font-size": "16px", color: "#000", "font-family": "sans-serif", "line-height": "normal" }, false);
   return out;
 }
 

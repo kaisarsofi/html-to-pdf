@@ -155,7 +155,9 @@ export function parseHtml(html: string): { root: LiteElement; styles: string[]; 
       const content = html.slice(i, end === -1 ? html.length : end);
       i = end === -1 ? html.length : html.indexOf(">", end) + 1 || html.length;
       if (tag === "style") styles.push(content);
-      else if (tag === "title") title = decodeEntities(content).trim();
+      else if (tag === "title") {
+        if (!open("svg")) title = decodeEntities(content).trim();
+      }
       else if (tag === "textarea") {
         const el = element(tag, attrs, current);
         el.children.push({ kind: "text", text: decodeEntities(content), parent: el });
