@@ -779,7 +779,34 @@ export async function writeLayoutPdf(
         const uniformColor = colors.every((c) => sameColor(c, colors[0]!));
         const radii = scaleRadii(p.radii, k);
 
-        if (uniformColor) {
+        const isDashed = (kind: string) => kind === "dashed" || kind === "dotted";
+        const alike = p.sides.every((s) => s.w === p.sides[0]!.w && s.kind === p.sides[0]!.kind);
+        if (!hasRadius(p.radii) && !(alike && uniformColor) && p.sides.some((s) => s.w > 0 && isDashed(s.kind))) {
+          // Some sides only, or unlike each other: a line for each.
+          const [x0, y0, x1, y1] = [b.x, b.yb, b.x + b.w, b.yb + b.h];
+          const lines = [
+            [x0, y1 - t / 2, x1, y1 - t / 2],
+            [x1 - r / 2, y1, x1 - r / 2, y0],
+            [x0, y0 + bo / 2, x1, y0 + bo / 2],
+            [x0 + l / 2, y1, x0 + l / 2, y0],
+          ] as const;
+          p.sides.forEach((s, i) => {
+            const w = s.w * k;
+            if (w <= 0 || s.color.a <= 0) return;
+            const [ax, ay, bx, by] = lines[i]!;
+            page.pushOperators(
+              pushGraphicsState(),
+              ...withAlpha(page, p.alpha * s.color.a),
+              setStrokingColor(rgb(s.color.r, s.color.g, s.color.b)),
+              setLineWidth(w),
+              ...(isDashed(s.kind) ? [setDashPattern(s.kind === "dotted" ? [w, w] : [w * 3, w * 2], 0)] : []),
+              moveTo(ax, ay),
+              lineTo(bx, by),
+              stroke(),
+              popGraphicsState(),
+            );
+          });
+        } else if (uniformColor) {
           const first = p.sides[0]!;
           const dashed =
             p.sides.every((s) => s.w === first.w) &&

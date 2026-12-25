@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - **HTML to PDF with no browser at all.** `htmlToPdf(html, { data })` from the new
   `@kaisarsofi/html-to-pdf/lite` entry point lays out HTML and everyday CSS itself: text, lists,
-  tables, flexbox, grid, images, SVG, gradients, box shadows, `@page`, page breaks. For invoices, quotes, statements and itineraries made
+  tables, flexbox, grid, images, SVG, gradients, box shadows, `@page`, page breaks, and the CSS Tailwind 3 writes. For invoices, quotes, statements and itineraries made
   on a server. With `{{ }}` templates, four examples, and `warnings` for what it does not support. Its
   layout is tested word by word against Chrome's. See [docs/lite.md](./docs/lite.md).
 - **A ready-made server endpoint.** `createPdfHandler()` (web `Request` → `Response`: Next.js, Hono,
@@ -139,6 +139,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A dashed or dotted border on some sides only (`border-bottom: 1px dashed`) was drawn solid.
 - Text in Devanagari and other Indic scripts, Khmer and Myanmar no longer throws `regeneratorRuntime
   is not defined` when an embedded font draws it.
 - **Text shadows were missing from the second export on.** The canvas that draws them (and words no

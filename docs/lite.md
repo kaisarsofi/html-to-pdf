@@ -86,7 +86,7 @@ Values are printed as given, so format money and dates first. Any other template
 | | |
 |---|---|
 | **HTML** | Headings, paragraphs, `div` and the sectioning elements, `span`, `b` `i` `u` `s` `small` `sub` `sup` `code` `mark`, links, lists (nested, numbered, `start`), `dl`, `blockquote`, `pre`, `hr`, `br`, tables, `img`, `center`, and the old table attributes (`width`, `align`, `valign`, `bgcolor`, `cellpadding`, `border`) |
-| **Selectors** | Tag, class, id, attribute; descendant, `>`, `+`, `~`; `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, `:first-of-type`, `:last-of-type`, `:nth-of-type()`, `:empty`, `:not()`, `:root`. Specificity, `!important`, variables, `calc()`, `@media print` |
+| **Selectors** | Tag, class, id, attribute; descendant, `>`, `+`, `~`; `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, `:first-of-type`, `:last-of-type`, `:nth-of-type()`, `:empty`, `:not()`, `:root`. Specificity, `!important`, variables, `calc()`, `min()`, `max()`, `clamp()`, `@media print`, `@layer`. The CSS file Tailwind 3 writes works |
 | **Text** | `font-family` `-size` `-weight` `-style`, small caps, `color`, `line-height`, `letter-spacing`, `word-spacing`, `text-align` (with justify), `text-indent`, `text-transform`, `text-decoration`, `white-space`, `vertical-align` |
 | **Boxes** | `margin` (with collapsing and `auto`), `padding`, `border`, `border-radius`, `background-color`, `width`, `height`, `min-` and `max-`, `box-sizing`, `opacity`, `display: block`, `inline-block`, `none` |
 | **Tables** | Column widths from the content, in px or in %; `colspan`, `rowspan`, `border-collapse`, `border-spacing`, `vertical-align`, `caption`; `thead` repeats on every page |

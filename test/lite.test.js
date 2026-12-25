@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 import { fillTemplate, htmlToPdf, layoutHtml } from '../dist/lite.js';
 import { inspectPdf } from './browser/harness.js';
 
@@ -211,4 +212,29 @@ test('hostile grids and SVGs are bounded', async () => {
   const bomb = Array.from({ length: 20 }, (_, i) => `<g id="l${i + 1}">${`<use href="#l${i}"/>`.repeat(10)}</g>`).join('');
   assert.match((await htmlToPdf(`<svg><rect id="l0" width="1" height="1"/>${bomb}</svg>`)).warnings.join(), /too many elements/);
   assert.ok(performance.now() - start < 15000);
+});
+
+test("Tailwind's CSS: escaped class names, nested calc(), space-y, layers", async () => {
+  const css = String.raw`@layer utilities { .text-\[8px\] { font-size: 8px } }
+    .py-3\.5 { padding-top: 14px } .w-1\/2 { width: 50% } .\32xl { font-size: 32px } .a\,b { color: #f00 }
+    .space-y-5 > :not([hidden]) ~ :not([hidden]) { --r: 0; margin-top: calc(1.25rem * calc(1 - var(--r))); margin-bottom: calc(1.25rem * var(--r)) }
+    li:nth-child(2n + 1) { color: #0f0 } .m { width: min(100%, 120px); height: clamp(10px, 2em, 20px); background: red }`;
+  const text = async (html, t) => (await layoutHtml(`<style>${css}</style>${html}`)).layout.prims.find((p) => p.type === 'text' && p.text.includes(t));
+  assert.equal((await text('<p class="text-[8px]">x</p>', 'x')).style.fontSizePt, 6);
+  assert.equal((await text('<p class="2xl">x</p>', 'x')).style.fontSizePt, 24);
+  assert.equal((await text('<p class="a,b">x</p>', 'x')).style.color.r, 1);
+  assert.equal((await text('<ul><li>x</li><li>y</li></ul>', 'x')).style.color.g, 1);
+  const plain = (await text('<div>x</div>', 'x')).y;
+  assert.equal((await text('<div class="py-3.5">x</div>', 'x')).y - plain, 14);
+  const gap = async (c) => (await text(`<div class="${c}"><div>a</div><div>b</div></div>`, 'b')).y;
+  assert.equal((await gap('space-y-5')) - (await gap('')), 20);
+  const box = (await layoutHtml(`<style>${css}</style><div class="m"></div>`)).layout.prims.find((p) => p.type === 'rect');
+  assert.deepEqual([box.w, box.h], [120, 20]);
+});
+
+test('a dashed line on one side is dashed', async () => {
+  const { bytes } = await htmlToPdf('<div style="border-top:1px dashed red;padding:5px">x</div>');
+  const doc = await PDFDocument.load(bytes);
+  const drawn = doc.context.enumerateIndirectObjects().flatMap(([, o]) => (o instanceof PDFRawStream ? [Buffer.from(decodePDFRawStream(o).decode()).toString('latin1')] : []));
+  assert.match(drawn.join(), /\[\s*2\.25 1\.5\s*\] 0 d/);
 });

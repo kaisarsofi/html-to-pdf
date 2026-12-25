@@ -6,6 +6,7 @@
  * Geometry is in CSS px from the top-left of the content area, which is as wide as the page's.
  */
 
+import { insetRadii } from "../core/layout-math.js";
 import type { Layout } from "../core/layout-types.js";
 import {
   PLAIN,
@@ -220,7 +221,12 @@ export function layoutBox(ctx: Ctx, el: LiteElement, s: Computed, x: number, y: 
   if (cut) ctx.prims.push({ type: "clip-end" });
   const decorate = (tall: number, shift: number): number => {
     const prims = decorationOf(ctx, s, left, y, outer, tall, own.alpha);
-    if (cut) prims.push({ type: "clip-start", x: left, y, w: outer, h: tall, radii: radiiOf(s, outer, tall) });
+    if (cut) {
+      // Inside the border, which stays whole.
+      const radii = radiiOf(s, outer, tall);
+      const inside = { x: left + e.bl, y: y + e.bt, w: outer - e.bl - e.br, h: tall - e.bt - e.bb };
+      prims.push({ type: "clip-start", ...inside, radii: radii && insetRadii(radii, e.bt, e.br, e.bb, e.bl) });
+    }
     insertAll(ctx, [{ at: at + shift, prims }]);
     return prims.length;
   };

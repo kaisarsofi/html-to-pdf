@@ -148,7 +148,7 @@ export function splitValue(value: string): string[] {
 
 const SIDES = ["top", "right", "bottom", "left"] as const;
 const BORDER_STYLES = new Set(["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"]);
-const isLengthLike = (v: string) => /^-?[\d.]/.test(v) || /^(thin|medium|thick)$/.test(v) || v.startsWith("calc(");
+const isLengthLike = (v: string) => /^-?[\d.]/.test(v) || /^(thin|medium|thick)$/.test(v) || /^(calc|min|max|clamp)\(/.test(v);
 
 function fourSides(value: string): [string, string, string, string] {
   const p = splitValue(value);
@@ -285,6 +285,17 @@ function expand(name: string, value: string): [string, string][] {
   }
 }
 
+/**
+ * Escapes in selectors, as Tailwind's `.py-3\\.5` and `.text-\\[8px\\]` have: each escaped character
+ * becomes one that is an ordinary part of a name, until `unescapeName` turns it back.
+ */
+const escapeNames = (selector: string) =>
+  selector.replace(/\\(?:([0-9a-f]{1,6})\s?|([^\n]))/gi, (_, hex?: string, char?: string) => {
+    const code = hex ? parseInt(hex, 16) : char!.charCodeAt(0);
+    return code < 0xa0 ? String.fromCharCode(0xe000 + code) : code <= 0x10ffff ? String.fromCodePoint(code) : "";
+  });
+const unescapeName = (name: string) => name.replace(/[\ue000-\ue09f]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xe000));
+
 function parseCompound(text: string): Compound | null {
   const c: Compound = { classes: [], attrs: [], pseudos: [] };
   const re = /([.#]?)(-?[_a-zA-Z0-9\u00a0-\uffff-]+|\*)|\[\s*([^\]=~|^$*\s]+)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|::?([a-z-]+)(\([^)]*\))?/gy;
@@ -294,15 +305,16 @@ function parseCompound(text: string): Compound | null {
     at = re.lastIndex;
     if (m[3]) c.attrs.push({ name: m[3].toLowerCase(), ...(m[4] ? { op: m[4], value: m[5] ?? m[6] ?? m[7] ?? "" } : {}) });
     else if (m[8]) c.pseudos.push(m[8] + (m[9] ?? ""));
-    else if (m[1] === ".") c.classes.push(m[2]!);
-    else if (m[1] === "#") c.id = m[2]!;
+    else if (m[1] === ".") c.classes.push(unescapeName(m[2]!));
+    else if (m[1] === "#") c.id = unescapeName(m[2]!);
     else if (m[2] !== "*") c.tag = m[2]!.toLowerCase();
   }
   return at === text.length ? c : null;
 }
 
 function parseSelector(text: string): Selector | null {
-  const tokens = text.trim().replace(/\s*([>+~])\s*/g, " $1 ").split(/\s+/);
+  // Compounds and combinators; brackets may hold either's characters: `:nth-child(2n + 1)`.
+  const tokens = text.match(/[>+~]|(?:\([^)]*\)|\[[^\]]*\]|[^\s>+~([])+/g) ?? [];
   const parts: Selector["parts"] = [];
   let combinator: Selector["parts"][number]["combinator"] = "";
   let a = 0, b = 0, c = 0;
@@ -347,6 +359,8 @@ export function parseStyleSheet(css: string): StyleSheet {
         const at = prelude.toLowerCase();
         if (at.startsWith("@media")) {
           if (/\bprint\b|\ball\b/.test(at) && !/\bnot\b|\bscreen\b/.test(at)) walk(body);
+        } else if (at.startsWith("@layer")) {
+          walk(body);
         } else if (at === "@page") {
           // Not `@page :first` and the like: every page has the same margins here.
           sheet.page = parseDeclarations(body, sheet.page ?? new Map());
@@ -359,7 +373,7 @@ export function parseStyleSheet(css: string): StyleSheet {
         }
         continue;
       }
-      const selectors = splitOutside(prelude, ",").map(parseSelector).filter((s): s is Selector => !!s);
+      const selectors = splitOutside(escapeNames(prelude), ",").map(parseSelector).filter((s): s is Selector => !!s);
       if (selectors.length) sheet.rules.push({ selectors, declarations: parseDeclarations(body), order: order++ });
     }
   };
@@ -639,8 +653,7 @@ export function toPx(value: string | undefined, fontSize: number, percentOf: num
   if (v === "thin") return 1;
   if (v === "medium") return 3;
   if (v === "thick") return 5;
-  const calc = /^calc\((.*)\)$/.exec(v);
-  if (calc) return calcPx(calc[1]!, fontSize, percentOf);
+  if (/^(calc|min|max|clamp)\(/.test(v)) return calcPx(v, fontSize, percentOf);
   const m = /^(-?[\d.]+)(px|pt|pc|em|rem|%|mm|cm|in|q|vw|vh|ex|ch)?$/.exec(v);
   if (!m) return null;
   const n = parseFloat(m[1]!);
@@ -662,21 +675,41 @@ export function toPx(value: string | undefined, fontSize: number, percentOf: num
   }
 }
 
-/** `calc()` with + and - of lengths, and * and / by numbers. */
+/** `calc()`: + - * / and brackets, with `min()`, `max()` and `clamp()` inside. */
 function calcPx(expr: string, fontSize: number, percentOf: number | null): number | null {
-  let total = 0;
-  for (const term of expr.replace(/\s([+-])\s/g, " $1").split(/\s(?=[+-])/)) {
-    const t = term.trim();
-    const sign = t.startsWith("-") ? -1 : 1;
-    const body = t.replace(/^[+-]/, "");
-    const [left, op, right] = body.split(/\s*([*/])\s*/);
-    let v = toPx(left!, fontSize, percentOf);
-    if (v === null) return null;
-    if (op === "*") v *= parseFloat(right!);
-    if (op === "/") v /= parseFloat(right!) || 1;
-    total += sign * v;
-  }
-  return total;
+  const tokens = expr.match(/(?:calc|min|max|clamp)?\(|\)|,|[*/]|[+-](?=\s)|[+-]?[\d.]+(?:e[+-]?\d+)?(?:[a-z]+|%)?/g) ?? [];
+  let i = 0;
+  let depth = 0;
+  // NaN stands for what cannot be worked out, and spreads.
+  const factor = (): number => {
+    const t = tokens[i++];
+    if (t === undefined || depth > 50) return NaN;
+    if (!t.endsWith("(")) return toPx(t, fontSize, percentOf) ?? NaN;
+    depth++;
+    const args = [sum()];
+    while (tokens[i] === "," && args.length < 100) {
+      i++;
+      args.push(sum());
+    }
+    if (tokens[i++] !== ")") return NaN;
+    depth--;
+    if (t === "min(") return Math.min(...args);
+    if (t === "max(") return Math.max(...args);
+    if (t === "clamp(") return Math.max(args[0]!, Math.min(args[1] ?? NaN, args[2] ?? NaN));
+    return args[0]!;
+  };
+  const product = (): number => {
+    let v = factor();
+    while (tokens[i] === "*" || tokens[i] === "/") v = tokens[i++] === "*" ? v * factor() : v / factor();
+    return v;
+  };
+  const sum = (): number => {
+    let v = product();
+    while (tokens[i] === "+" || tokens[i] === "-") v = tokens[i++] === "+" ? v + product() : v - product();
+    return v;
+  };
+  const v = sum();
+  return i === tokens.length && Number.isFinite(v) ? v : null;
 }
 
 export const NAMED_COLORS: Record<string, string> = {
