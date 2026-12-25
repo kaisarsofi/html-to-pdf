@@ -53,7 +53,7 @@ Two things are bundled and used only when needed:
   `bundledFallbackFont: false`.
 
 Both are SIL Open Font License; see [`NOTICE`](../NOTICE). They are the bulk of the
-package's 1.7 MB, and are loaded lazily at runtime — a PDF that needs neither never
+package's size, and are loaded lazily at runtime — a PDF that needs neither never
 fetches them.
 
 ## Subsets and fallbacks

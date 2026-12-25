@@ -9,11 +9,11 @@
 import type { ResolvedConfig, PdfResult } from "../config.js";
 import type { FontSource } from "./font-registry.js";
 import type { Layout } from "./layout-types.js";
+import { LayoutError } from "./limits.js";
 import type { ImageLoader } from "./image-embed.js";
 import { writeLayoutPdf } from "./layout-writer.js";
-import { planPages, type AvoidBand, type PagePlan } from "./page-breaker.js";
+import { MAX_PAGE_PT, planPages, type AvoidBand, type PagePlan } from "./page-breaker.js";
 
-const MAX_PAGE_PT = 14400; // PDF's practical page-size limit (200 in)
 const PX_TO_PT = 72 / 96;
 
 export type RenderExtras = {
@@ -30,6 +30,8 @@ export type RenderExtras = {
   warnings?: string[];
   /** refuse to write more pages than this */
   maxPages?: number;
+  /** refuse a font that unpacks to more bytes than this */
+  maxUnpackedFontBytes?: number;
 };
 
 export type PageGeometry = {
@@ -40,6 +42,8 @@ export type PageGeometry = {
   plan: PagePlan;
   warnings: string[];
 };
+
+const noRoom = () => new LayoutError("the page's margins leave no room for content");
 
 /** Where the pages break, and at what scale and page size the document is drawn. */
 export function planLayoutPages(
@@ -88,6 +92,7 @@ export function planLayoutPages(
       );
     }
     const pageHeightPt = Math.min(limit, MAX_PAGE_PT);
+    if (pageHeightPt <= margin.top + margin.bottom) throw noRoom();
     return {
       scale: PX_TO_PT,
       pageWidthPt: layout.width * PX_TO_PT + margin.left * 2,
@@ -102,6 +107,7 @@ export function planLayoutPages(
       warnings,
     };
   }
+  if (size.width <= margin.left * 2 || size.height <= margin.top + margin.bottom) throw noRoom();
   // Paginated: fit the document's width to the page's content width; the height follows.
   const scale = (size.width - margin.left * 2) / layout.width;
   return {
@@ -157,9 +163,7 @@ export async function renderLayoutPdf(
   const geometry = planLayoutPages(layout, cfg, extras.maxPages);
   const pages = geometry.plan.cuts.length - 1;
   if (extras.maxPages !== undefined && pages > extras.maxPages) {
-    throw new Error(
-      `html-to-pdf: the document would have ${pages} pages, more than the limit of ${extras.maxPages}.`,
-    );
+    throw new LayoutError(`the document would have ${pages} pages, more than the limit of ${extras.maxPages}; raise limits.maxPages`);
   }
 
   const { margin } = cfg.page;
@@ -187,6 +191,7 @@ export async function renderLayoutPdf(
     fallbackFonts,
     bundledFallback: cfg.bundledFallbackFont,
     fontkit: cfg.fontkit,
+    ...(extras.maxUnpackedFontBytes !== undefined ? { maxUnpackedFontBytes: extras.maxUnpackedFontBytes } : {}),
     ...(extras.imageLoader ? { imageLoader: extras.imageLoader } : {}),
     imageResolution: cfg.images.resolution ?? false,
     pageBackground: cfg.page.background,

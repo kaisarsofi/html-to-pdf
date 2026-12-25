@@ -79,7 +79,7 @@ const opened = usePdf(config, ref);
 
 ### Loading it only when needed
 
-`/react` puts the library in the page's bundle, about 230 KB gzipped. `/react-lazy` has the same `usePdf` and
+`/react` puts the library in the page's bundle, about 240 KB gzipped. `/react-lazy` has the same `usePdf` and
 `PdfButton`, adds about 2 KB, and loads the rest the first time someone makes a PDF:
 
 ```tsx

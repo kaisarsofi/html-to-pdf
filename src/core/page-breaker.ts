@@ -7,6 +7,11 @@
  * of text, an image, or a block marked as unbreakable. Pure and DOM-free.
  */
 
+import { LayoutError } from "./limits.js";
+
+/** The longest side a PDF page can have, in points (200 in): the format's own limit, which no option raises. */
+export const MAX_PAGE_PT = 14400;
+
 /**
  * A vertical band a cut should not land inside. `soft`: a card, only protected while small.
  * `keep`: a heading kept with what follows it (dropped when keep-with-next is turned off).
@@ -96,9 +101,7 @@ export function planPages({
 
   for (;;) {
     if (cuts.length > maxPages) {
-      throw new Error(
-        `html-to-pdf: the document would have more than ${maxPages} pages, the limit.`,
-      );
+      throw new LayoutError(`the document would have more than ${maxPages} pages, the limit; raise limits.maxPages`);
     }
     const rep = start > 0 ? repeatAt(start) : null;
     const reserved = rep === null ? 0 : repeats.find((r) => r.id === rep)!.height;

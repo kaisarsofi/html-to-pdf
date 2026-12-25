@@ -23,6 +23,8 @@ export type FontSetup = {
   fontkit?: unknown;
   /** Turn the bundled Unicode fallback off. */
   bundledFallback?: boolean;
+  /** Refuse a font that unpacks to more bytes than this. */
+  maxUnpackedFontBytes?: number;
 };
 
 export function createRegistry(
@@ -41,7 +43,7 @@ export function createRegistry(
       const native = await nativeFontTools();
       // Adapted so WOFF2 files and variable fonts embed correctly.
       pdfDoc.registerFontkit(
-        adaptFontkit(fontkit, native) as unknown as Parameters<PDFDocument["registerFontkit"]>[0],
+        adaptFontkit(fontkit, native, setup.maxUnpackedFontBytes) as unknown as Parameters<PDFDocument["registerFontkit"]>[0],
       );
     },
     ...(setup.bundledFallback === false

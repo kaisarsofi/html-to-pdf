@@ -5,12 +5,10 @@
 
 import type { PdfResult } from "./config.js";
 import { LAYOUT_CONTENT_TYPE } from "./core/upload.js";
-import { LayoutError } from "./core/wire.js";
+import { DEFAULT_MAX_BODY_BYTES, LayoutError, limitOf } from "./core/limits.js";
 import { nativeFontTools } from "./fonts/native.js";
 import { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
 import { VERSION } from "./version.js";
-
-const FILE_NAME_MAX_LENGTH = 100;
 
 async function sha256(bytes: Uint8Array): Promise<string> {
   const native = await nativeFontTools();
@@ -37,13 +35,17 @@ export async function pdfKey(
   return sha256(all);
 }
 
-/** A file name safe in any storage path or header: `pdfFileName('Kashmir – 5 days')` is `Kashmir-5-days.pdf`. */
-export function pdfFileName(title: string, fallback = "document"): string {
+/**
+ * A file name safe in any storage path or header: `pdfFileName('Kashmir – 5 days')` is `Kashmir-5-days.pdf`.
+ * Cut to `maxLength` characters before the extension: most file systems take 255 in all.
+ */
+export function pdfFileName(title: string, fallback = "document", maxLength = 100): string {
+  const max = limitOf("maxLength", maxLength, 100);
   const name = title
     .normalize("NFKD")
     .replace(/[^A-Za-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, FILE_NAME_MAX_LENGTH)
+    .slice(0, max)
     .replace(/-+$/g, "");
   return `${name || fallback}.pdf`;
 }
@@ -100,14 +102,17 @@ type FastifyLike = {
 };
 
 /**
- * Lets a Fastify (or NestJS on Fastify) server receive measured pages, up to `maxBytes` (30 MB):
+ * Lets a Fastify (or NestJS on Fastify) server receive measured pages, up to `maxBytes` (30 MB;
+ * `Infinity` for any size):
  * `request.body` is then the bytes. Fastify refuses this content type, and bodies over 1 MB, until told
  * otherwise; the larger limit applies to this content type only.
  */
-export function acceptLayouts(fastify: FastifyLike, maxBytes = 30 * 1024 * 1024): void {
+export function acceptLayouts(fastify: FastifyLike, maxBytes = DEFAULT_MAX_BODY_BYTES): void {
+  // Fastify wants a whole number, so no limit is the largest one.
+  const bodyLimit = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(limitOf("maxBytes", maxBytes, DEFAULT_MAX_BODY_BYTES)));
   fastify.addContentTypeParser(
     LAYOUT_CONTENT_TYPE,
-    { parseAs: "buffer", bodyLimit: maxBytes },
+    { parseAs: "buffer", bodyLimit },
     (_request: unknown, body: Uint8Array, done: (error: null, body: Uint8Array) => void) =>
       done(null, body),
   );

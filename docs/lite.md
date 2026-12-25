@@ -64,7 +64,8 @@ Four templates to start from, each with sample data, are in
 | `fonts`, `fallbackFonts` | `[{ family, bytes, weight?, style? }]`: TTF, OTF, WOFF or WOFF2, static or variable |
 | `page` | Size, margins, header, footer and page numbers, as [everywhere else](./configuration.md) |
 | `metadata`, `links`, `outline`, `tagged`, `protect` | As everywhere else |
-| `maxPages` | Refuses longer documents. Default 1000 |
+| `limits` | `maxPages` (1,000), `maxImagePixels` (100 million) and `maxShapes` (20,000 elements in an SVG): raise, lower, or switch off with `Infinity`. See [limits](./limits.md#lite) |
+| `maxPages` | The same as `limits.maxPages` |
 
 `@page { size: A5; margin: 15mm }` in the CSS sets the page when `page` does not. The left margin is
 used on both sides.
@@ -124,7 +125,7 @@ can't. For Chinese, Japanese, Korean, Thai or symbols such as ✓, pass a font t
   returns bytes for it. If your function fetches, let it accept only addresses you expect.
 - `{{value}}` is escaped, so a customer's name cannot add markup. `{{{value}}}` is not.
 - Scripts are ignored; only http, https, mailto and tel links are kept.
-- `maxPages` and a limit on image pixels bound the work. If users write the HTML itself, limit its
+- `limits` bound the pages, image pixels and SVG elements. If users write the HTML itself, limit its
   length too.
 
 ## How close is it to a browser?

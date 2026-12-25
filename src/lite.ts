@@ -15,6 +15,7 @@
 import { resolveConfig, type PdfConfig, type PdfResult } from "./config.js";
 import type { FontSource } from "./core/font-registry.js";
 import { lengthToPt, parsePageSize, withPageRule } from "./core/page-rule.js";
+import { limitOf, resolveLimits, type LayoutLimits } from "./core/limits.js";
 import { renderLayoutPdf } from "./core/render.js";
 import { fontOf } from "./lite/context.js";
 import { USER_AGENT_CSS, cascade, parseStyleSheet, type Computed, type FontFace, type StyleSheet } from "./lite/css.js";
@@ -27,6 +28,9 @@ import { fillTemplate } from "./lite/template.js";
 export type LiteImageSource =
   | Record<string, Uint8Array>
   | ((src: string) => Uint8Array | null | undefined | Promise<Uint8Array | null | undefined>);
+
+/** The limits that apply without a layout from a browser. */
+export type LiteLimits = Pick<LayoutLimits, "maxPages" | "maxImagePixels" | "maxShapes">;
 
 export type LiteOptions = Pick<PdfConfig, "page" | "metadata" | "links" | "outline" | "tagged" | "protect" | "bundledFallbackFont"> & {
   /**
@@ -46,7 +50,12 @@ export type LiteOptions = Pick<PdfConfig, "page" | "metadata" | "links" | "outli
   fonts?: FontSource[];
   /** Fonts for characters nothing else can draw. The bundled Noto Sans follows these. */
   fallbackFonts?: FontSource[];
-  /** Refuse to write more pages than this. Default 1000. */
+  /**
+   * `maxPages` (1,000), `maxImagePixels` of one image (100 million; a larger one is left out) and
+   * `maxShapes`, the elements drawn of one SVG (20,000). `Infinity` switches one off.
+   */
+  limits?: LiteLimits;
+  /** The same as `limits.maxPages`, which wins. */
   maxPages?: number;
   /** Overrides the automatically loaded fontkit. */
   fontkit?: unknown;
@@ -56,7 +65,7 @@ let browserSheet: StyleSheet | undefined;
 
 /** Writes HTML as a PDF. See `LiteOptions`, and docs/lite.md for the CSS it knows. */
 export async function htmlToPdf(html: string, options: LiteOptions = {}): Promise<PdfResult> {
-  const { layout, cfg, m, doc, warnings } = await layoutHtml(html, options);
+  const { layout, cfg, m, doc, warnings, limits } = await layoutHtml(html, options);
   return renderLayoutPdf(layout, cfg, {
     fonts: m.fonts,
     fallbackFonts: m.fallbackFonts,
@@ -64,12 +73,14 @@ export async function htmlToPdf(html: string, options: LiteOptions = {}): Promis
     ...(doc.lang ? { language: doc.lang } : {}),
     fetch: false,
     warnings,
-    maxPages: options.maxPages ?? 1000,
+    maxPages: limits.maxPages,
   });
 }
 
 /** @internal The laid out document, before it is written. */
 export async function layoutHtml(html: string, options: LiteOptions = {}) {
+  const { maxPages, maxImagePixels, maxShapes } = options.limits ?? {};
+  const limits = resolveLimits({ maxPages: limitOf("maxPages", options.maxPages, 1000) }, { maxPages, maxImagePixels, maxShapes });
   const doc = parseHtml(options.data === undefined ? html : fillTemplate(html, options.data));
   const sheets = [...doc.styles, ...(options.css ? [options.css] : [])].map((css) => parseStyleSheet(css));
   const styles = cascade(doc.root, [(browserSheet ??= parseStyleSheet(USER_AGENT_CSS)), ...sheets]);
@@ -119,10 +130,10 @@ export async function layoutHtml(html: string, options: LiteOptions = {}) {
     throw new Error("html-to-pdf: the page's margins leave no room for content");
   }
 
-  const { layout, warnings: found } = layoutDocument(doc.root, styles, m, width, images, cfg.tagged, new Map([...svgs].map(([src, { svg }]) => [src, svg])));
+  const { layout, warnings: found } = layoutDocument(doc.root, styles, m, width, images, cfg.tagged, limits, new Map([...svgs].map(([src, { svg }]) => [src, svg])));
   warnings.push(...found.map((w) => `html-to-pdf: ${w}`));
 
-  return { layout, cfg, m, doc, warnings };
+  return { layout, cfg, m, doc, warnings, limits };
 }
 
 /** `root` and everything in it; without what is inside each <svg>, if `htmlOnly`. */
@@ -254,6 +265,7 @@ function unsupported(root: LiteElement, styles: Map<LiteElement, Computed>): str
 }
 
 export { fillTemplate };
+export { DEFAULT_LIMITS } from "./core/limits.js";
 export { PAGE_SIZES } from "./config.js";
 export type { MetadataConfig, PageConfig, PageMargin, PageSize, PageText, PdfResult } from "./config.js";
 export type { FontSource } from "./core/font-registry.js";

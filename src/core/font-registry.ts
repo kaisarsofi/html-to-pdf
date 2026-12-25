@@ -29,6 +29,7 @@
 
 import { PDFDocument, StandardFonts, type PDFFont } from "pdf-lib";
 import type { FontSource } from "./font-discovery.js";
+import { LayoutError } from "./limits.js";
 import { withVariation } from "../fonts/fontkit-adapter.js";
 
 export type { FontSource } from "./font-discovery.js";
@@ -326,6 +327,8 @@ export function createFontRegistry(
       customCache.set(key, embedded);
       return embedded;
     } catch (err) {
+      // Over a limit: the document is refused, not drawn in another font.
+      if (err instanceof LayoutError) throw err;
       const reason = err instanceof Error ? err.message : String(err);
       warnings.push(
         `html-to-pdf: could not embed font "${src.family}" (${src.url ?? "inline bytes"}): ${reason}. A standard font is used instead.`,

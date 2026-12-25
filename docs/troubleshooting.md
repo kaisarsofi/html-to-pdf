@@ -78,8 +78,15 @@ starts on its own, use `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless`. 
 ## The server says "invalid layout"
 
 `renderLayout` refuses a layout that is malformed, over a size limit, or made by a different
-version of the package. The message names the problem. Raise `limits` for large documents, and
-keep the browser and server on the same release.
+version of the package. The message names the problem, and for a size limit the option that raises it:
+see [limits.md](./limits.md). "The upload is incomplete or damaged" means the body was cut off on its way,
+often by a proxy. Keep the browser and server on the same release.
+
+## The stored PDF is an old one
+
+`storePdf` and the handlers' `find` look a PDF up by the page, the options and this package's version. After a
+change to the package itself without a new version, the stored file is still found. See
+[server.md](./server.md#the-ready-made-endpoint).
 
 ## The server answers 413 or 415
 

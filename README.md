@@ -108,7 +108,7 @@ acceptLayouts(app);                       // lets Fastify receive the measured p
 app.post('/api/pdf', nodePdfHandler());
 ```
 
-The handler checks the upload, writes the PDF and sends it back. Bad input gets a `400`, a body over
+The handler checks the upload, writes the PDF and sends it back. Bad or cut-off input gets a `400`, a body over
 the limit a `413`, a busy server a `503` — never a crash, and never your server's error details.
 
 ### Store it and send a link instead
@@ -127,7 +127,8 @@ export const POST = createPdfHandler({
 });
 ```
 
-`key` is a hash of the page and the server's options, so a different document never gets an old file.
+`key` is a hash of the page, the server's options and this package's version, so a different document never
+gets an old file.
 
 ### Per-request options
 
@@ -146,6 +147,17 @@ app.post('/api/invoices/:id/pdf', nodePdfHandler({
   }),
 }));
 ```
+
+### Raise or lower the limits
+
+Safe defaults, and none of them fixed: raise, lower, or switch one off with `Infinity`.
+
+```ts
+createPdfHandler({ maxBodyBytes: 2_000_000, limits: { maxPages: 10 } });                        // small and public
+createPdfHandler({ maxBodyBytes: 200_000_000, limits: { maxPages: 20_000, maxPrims: Infinity } }); // long, internal
+```
+
+An error names the limit it met. All of them, with their defaults: [limits.md](./docs/limits.md).
 
 Prefer to write it yourself? `renderLayout(body)` returns `{ bytes, pageCount, warnings }`:
 
@@ -280,7 +292,8 @@ What a browser sends is untrusted, and the server side treats it that way:
   tagging come from the upload. Passwords (`protect`), fonts and limits are the server's.
 - **Bounded.** Caps on body size (30 MB), unpacked size (50 MB), drawing operations, pages, images,
   image pixels (so a tiny PNG can't claim to be 20000 × 20000) and fonts. The handler also limits
-  how many PDFs are written at once (default 4) and queues the rest.
+  how many PDFs are written at once (default 4) and queues the rest. [All of them can be changed](./docs/limits.md),
+  by the server only.
 - **Safe links only:** `http`, `https`, `mailto`, `tel`.
 - **Errors don't leak.** A failure answers `500 "The PDF could not be made."`; your `onError` gets the details.
 
@@ -306,7 +319,7 @@ couldn't be embedded, a blocked image) in `warnings`.
 - Skipped: inset shadows, `clip-path: url()`, `backdrop-filter`. Approximated: radial and conic gradients.
 - An `<iframe>` from another site can't be read and stays blank; images from another site need CORS
   headers ([images](./docs/images.md)).
-- About 230 KB gzipped loads before the first PDF (`/react-lazy`: about 2 KB until first use).
+- About 240 KB gzipped loads before the first PDF (`/react-lazy`: about 2 KB until first use).
 
 ## Documentation
 
@@ -314,6 +327,7 @@ couldn't be embedded, a blocked image) in `warnings`.
 |---|---|
 | [Recipes](./docs/recipes.md) | Complete setups: download, store, email, WhatsApp, reports, NestJS |
 | [Server](./docs/server.md) | The handler, fields, storing, limits and security in full |
+| [Limits](./docs/limits.md) | Every limit, its default, and how to raise, lower or switch it off |
 | [Lite](./docs/lite.md) | HTML to PDF with no browser: templates, the CSS it knows, fonts |
 | [Configuration](./docs/configuration.md) | Every option and its default |
 | [Frameworks](./docs/frameworks.md) | React, Next.js (and `next/font`), Vue, plain HTML |

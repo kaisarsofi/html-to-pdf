@@ -6,6 +6,7 @@
  * layout of the element across A4 pages.
  */
 
+import { limitOf } from "./core/limits.js";
 import type { EncryptOptions } from "./core/encrypt.js";
 import type { FontSource } from "./core/font-registry.js";
 import type { ImageLoader } from "./core/image-embed.js";
@@ -192,6 +193,16 @@ export type ImagesConfig = {
   resample?: boolean;
   /** Called for an image the browser will not let the page read (no CORS headers). Return its bytes. */
   loader?: ImageLoader;
+  /**
+   * An `<svg>` is drawn as vectors up to this many shapes, and embedded as a picture past it. Default
+   * 600. `Infinity` for always vectors, where the drawing allows it.
+   */
+  maxSvgShapes?: number;
+  /**
+   * Words drawn as pictures because no font may have their characters (see `rasterFallback`). Past
+   * this many, they may show as "?". Default 5,000. `Infinity` for no limit.
+   */
+  maxWordPictures?: number;
 };
 
 export type FlowConfig = {
@@ -336,6 +347,8 @@ export type ResolvedConfig = {
       recompressAbove: number;
     } | null;
     loader: ImageLoader | undefined;
+    maxSvgShapes: number;
+    maxWordPictures: number;
   };
   links: boolean;
   flow: { oversized: "scale" | "overflow"; minFill: number };
@@ -463,6 +476,8 @@ export function resolveConfig(config: PdfConfig = {}): ResolvedConfig {
                 images.recompressAbove ?? IMAGE_DEFAULTS.recompressAbove,
             },
       loader: images.loader,
+      maxSvgShapes: limitOf("images.maxSvgShapes", images.maxSvgShapes, 600),
+      maxWordPictures: limitOf("images.maxWordPictures", images.maxWordPictures, 5000),
     },
     links: config.links ?? true,
     flow: {

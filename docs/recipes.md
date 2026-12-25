@@ -105,10 +105,13 @@ import express from 'express';
 import { LAYOUT_CONTENT_TYPE, renderLayout } from '@kaisarsofi/html-to-pdf/server';
 
 app.post('/api/pdf', express.raw({ type: LAYOUT_CONTENT_TYPE, limit: '30mb' }), async (req, res) => {
-  const { bytes } = await renderLayout(req.body);
+  const { bytes } = await renderLayout(req.body, { limits: { maxPages: 50 } });
   res.type('application/pdf').send(Buffer.from(bytes));
 });
 ```
+
+Two limits apply: Express's on the body, and the library's `limits` on what is in it. [limits.md](./limits.md) has
+settings for a small public endpoint and for very long reports.
 
 ```ts
 await openPdf('#quote', '/api/pdf');

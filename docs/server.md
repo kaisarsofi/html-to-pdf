@@ -89,8 +89,8 @@ If a tab was blocked, `openPdf` still returns the link, so you can show it.
 | `renderLayout(body, options?)` | Writes the PDF and returns its bytes. |
 | `storePdf(body, { title, find, save, … })` | Writes and stores it once. An unchanged page returns what `find` finds. Takes `renderLayout`'s options too. |
 | `pdfKey(body, ...parts)` | The name `storePdf` gives a PDF: 64 hex characters, the same for the same page, `parts` and package version. |
-| `pdfFileName(title, fallback?)` | A file name safe in any path or header. |
-| `acceptLayouts(fastify, maxBytes?)` | Lets Fastify, or NestJS on Fastify, receive layouts. Default limit 30 MB. |
+| `pdfFileName(title, fallback?, maxLength?)` | A file name safe in any path or header, of at most 100 characters before `.pdf` unless you say otherwise. |
+| `acceptLayouts(fastify, maxBytes?)` | Lets Fastify, or NestJS on Fastify, receive layouts. Default limit 30 MB; `Infinity` for none. |
 | `LAYOUT_CONTENT_TYPE` | What layouts are sent as, for a body parser: `express.raw({ type: LAYOUT_CONTENT_TYPE, limit: '30mb' })`. |
 
 ### The ready-made endpoint
@@ -122,16 +122,17 @@ app.post('/api/invoices/:id/pdf', nodePdfHandler({
 |---|---|---|
 | `authorize(request)` | everyone | Return false to answer `401`. Checked before the body is read. |
 | `options(request)` | `{}` | `renderLayout`'s options for this request: `fields`, `config` (footer, metadata, `protect`), `limits`, `fonts`. |
+| `limits` | [defaults](./limits.md) | How much a page may ask for, on every request. `limits` from `options(request)` win, one by one. |
 | `save(pdf, { key, request })` | — | Store the PDF and return `{ url, … }`. The answer is that JSON instead of the PDF. |
 | `find(key, { request })` | — | The stored PDF for this key, to answer without writing it again. |
 | `filename` | `"document.pdf"` | The download's name when the PDF itself is sent back. A string or a function of the request. |
-| `maxBodyBytes` | 30 MB | Larger bodies get `413`. |
+| `maxBodyBytes` | 30 MB | Larger bodies get `413`. `Infinity` for no limit. |
 | `concurrency` | 4 | PDFs written at once. |
 | `maxQueue` | 64 | Requests waiting for a turn; past it the answer is `503`. |
 | `onError(error, request)` | — | Told about every failure that isn't the client's fault. The client only sees `500 "The PDF could not be made."`. |
 
 The answers: `200` with the PDF (`application/pdf`, an `x-pdf-pages` header) or your `save` JSON; `400`
-for a body that isn't a valid layout or lacks a required field; `401`; `405` for a method other than
+for a body that isn't a valid layout, was cut off on the way, is over one of the `limits` or lacks a required field; `401`; `405` for a method other than
 POST; `413`; `503`; `500`. Every error answers `{ "error": "…" }`. `key` is a SHA-256 of the body, the
 `fields`, the `config` and the package version, so two different documents never share a stored file.
 
@@ -168,6 +169,10 @@ Fields make the values you name right. The rest of the page is still what the us
   calls (a watermark for drafts, say), put what varies in the path you store under.
 - Two clicks at the same moment can both find nothing and both save. They save the same document under the same
   key, so let the second overwrite the first or be ignored.
+- **The same version returns the same stored file.** The key includes this package's version, not its code. If you
+  patch the package, build it yourself, or change your own `fonts`, documents already stored are returned as they
+  were until the version changes. Raise the version, or put a revision of your own in the path or the key:
+  `pdfKey(body, title, 'r2')`.
 - It never deletes. An edited document gets a new key, and links to the old one keep working.
 
 ### Speed and size
@@ -200,7 +205,7 @@ Workers.
 A layout arrives from a client, so treat it like any other request body:
 
 - **It is validated.** `renderLayout` checks it before rendering and throws `LayoutError` for
-  anything malformed: unknown drawing types, non-finite numbers, unbalanced clip scopes, or a
+  anything malformed: an upload cut off on the way, unknown drawing types, non-finite numbers, unbalanced clip scopes, or a
   version this package cannot read. Call `validateLayout()` yourself to reject a request earlier.
 - **It cannot make your server fetch anything.** Images must arrive as bytes; an image URL is
   refused. Font URLs are ignored. That closes off server-side request forgery.
@@ -214,8 +219,9 @@ A layout arrives from a client, so treat it like any other request body:
 - **Names are looked up as the layout's own.** A reference to `constructor` or `__proto__` is
   refused like any other missing one.
 - **Links are limited** to `http`, `https`, `mailto` and `tel`. A `javascript:` link is refused.
-- **Size is capped.** Defaults are 200,000 drawing operations, 50 MB of images, 30 MB of fonts,
-  50 MB of unpacked layout and 1,000 pages. Change them with `limits`:
+- **Size is capped.** Defaults include 200,000 drawing operations, 50 MB of images, 30 MB of fonts,
+  50 MB of unpacked layout and 1,000 pages. [limits.md](./limits.md) lists them all. Raise, lower, or
+  switch them off with `limits`; the layout itself cannot:
 
   ```ts
   await renderLayout(body, { limits: { maxPages: 50, maxImageBytes: 10_000_000 } });
@@ -251,7 +257,7 @@ await renderLayout(body, {
 ## Your server starts it: a headless page measures
 
 With no user browser to measure in, bring a headless one. `pdfFromPage` loads your HTML into a
-Playwright or Puppeteer page, injects a 19 KB (gzipped) measuring script, and writes the PDF in Node with
+Playwright or Puppeteer page, injects a 32 KB (gzipped) measuring script, and writes the PDF in Node with
 the same code as above. You can't measure a document without a layout engine; this keeps the
 browser's job to the minimum.
 

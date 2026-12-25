@@ -210,7 +210,7 @@ test('hostile grids and SVGs are bounded', async () => {
   await grid('', '<i style="grid-row:99999999">a</i><i style="grid-column:99999999">b</i>');
   await htmlToPdf('<svg><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></svg>');
   const bomb = Array.from({ length: 20 }, (_, i) => `<g id="l${i + 1}">${`<use href="#l${i}"/>`.repeat(10)}</g>`).join('');
-  assert.match((await htmlToPdf(`<svg><rect id="l0" width="1" height="1"/>${bomb}</svg>`)).warnings.join(), /too many elements/);
+  assert.match((await htmlToPdf(`<svg><rect id="l0" width="1" height="1"/>${bomb}</svg>`)).warnings.join(), /more than 20000 elements/);
   assert.ok(performance.now() - start < 15000);
 });
 

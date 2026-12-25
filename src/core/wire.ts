@@ -20,6 +20,10 @@ import type {
 } from "./layout-types.js";
 import type { AvoidBand } from "./page-breaker.js";
 import { FIELD_NAME } from "./layout-types.js";
+import { LayoutError, resolveLimits, type LayoutLimits } from "./limits.js";
+import { MAX_PAGE_PT } from "./page-breaker.js";
+
+export { DEFAULT_LIMITS, LayoutError, type LayoutLimits } from "./limits.js";
 
 export const LAYOUT_FORMAT = "html-to-pdf/layout";
 export const LAYOUT_VERSION = 1;
@@ -134,7 +138,6 @@ export function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
-/** Decoded size of a base64 string, without decoding it. */
 /** PNG or JPEG, from an image's first bytes; null for anything else. */
 function imageKind(b: Uint8Array): "png" | "jpeg" | null {
   if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "png";
@@ -142,6 +145,7 @@ function imageKind(b: Uint8Array): "png" | "jpeg" | null {
   return null;
 }
 
+/** Decoded size of a base64 string, without decoding it. */
 const base64Size = (s: string) =>
   Math.floor((s.length * 3) / 4) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0);
 
@@ -341,48 +345,6 @@ export function toLayout(wire: PdfLayout): Layout {
 
 // ---- validate (server) --------------------------------------------------------------------------
 
-/** Caps on what a layout may contain. A layout over any of them is refused. */
-export type LayoutLimits = {
-  /** Default 200,000. */
-  maxPrims?: number;
-  /** Decoded bytes of all images together. Default 50 MB. */
-  maxImageBytes?: number;
-  /** Decoded bytes of all fonts together. Default 30 MB. */
-  maxFontBytes?: number;
-  /** Default 64. */
-  maxFonts?: number;
-  /** Pages the PDF may have. Default 1,000. */
-  maxPages?: number;
-  /** Document height in CSS px. Default 2,000,000. */
-  maxHeight?: number;
-  /** Size of the layout JSON, once unpacked, when it is given as bytes. Default 50 MB. */
-  maxLayoutBytes?: number;
-  /**
-   * Pixels of all PNG images together, once decoded (a PNG is decoded to be embedded; a JPEG is
-   * not). A small PNG can claim to be 20000 × 20000 and take seconds to decode. Default 100 million.
-   */
-  maxImagePixels?: number;
-};
-
-export const DEFAULT_LIMITS: Required<LayoutLimits> = {
-  maxPrims: 200_000,
-  maxImageBytes: 50 * 1024 * 1024,
-  maxFontBytes: 30 * 1024 * 1024,
-  maxFonts: 64,
-  maxPages: 1000,
-  maxHeight: 2_000_000,
-  maxLayoutBytes: 50 * 1024 * 1024,
-  maxImagePixels: 100_000_000,
-};
-
-/** Thrown by `validateLayout` (and so by `renderLayout`) for a layout it will not render. */
-export class LayoutError extends Error {
-  constructor(message: string) {
-    super(`html-to-pdf: invalid layout: ${message}`);
-    this.name = "LayoutError";
-  }
-}
-
 const PRIM_TYPES = new Set([
   "rect",
   "gradient",
@@ -435,9 +397,13 @@ export function validateLayout(
   input: unknown,
   limits: LayoutLimits = {},
 ): PdfLayout {
-  const lim = { ...DEFAULT_LIMITS, ...limits };
+  const lim = resolveLimits(limits);
   const fail = (message: string): never => {
     throw new LayoutError(message);
+  };
+  /** Refuses more than a limit allows, naming the option that raises it. */
+  const cap = (count: number, name: keyof LayoutLimits, what: string) => {
+    if (count > lim[name]) fail(`${what}: ${count}, more than the limit of ${lim[name]}; raise limits.${name}`);
   };
   if (typeof input === "string") {
     try {
@@ -454,15 +420,16 @@ export function validateLayout(
     fail(
       `version ${String(l.version)} is not supported (this package reads version ${LAYOUT_VERSION}); extract and render with the same package version`,
     );
-  if (!num(l.width) || (l.width as number) <= 0 || (l.width as number) > 20000)
-    fail('"width" must be a positive number of CSS px (at most 20000)');
-  if (!num(l.height) || (l.height as number) <= 0 || (l.height as number) > lim.maxHeight)
-    fail(`"height" must be a positive number of CSS px (at most ${lim.maxHeight})`);
+  if (!num(l.width) || (l.width as number) <= 0) fail('"width" must be a positive number of CSS px');
+  if (!num(l.height) || (l.height as number) <= 0) fail('"height" must be a positive number of CSS px');
+  cap(l.width as number, "maxWidth", "CSS px of width");
+  cap(l.height as number, "maxHeight", "CSS px of height");
 
   // Structure tags: standard roles only (they become PDF names), parents before children.
   const tagCount = Array.isArray(l.tags) ? l.tags.length : 0;
   if (l.tags !== undefined) {
-    if (!Array.isArray(l.tags) || l.tags.length > lim.maxPrims) fail('"tags" must be an array');
+    if (!Array.isArray(l.tags)) fail('"tags" must be an array');
+    cap(tagCount, "maxPrims", "structure tags");
     (l.tags as unknown[]).forEach((t0, i) => {
       if (!isObject(t0)) fail(`tag ${i} must be an object`);
       const t = t0 as Record<string, unknown>;
@@ -470,14 +437,16 @@ export function validateLayout(
         fail(`tag ${i}: "role" must be a standard structure type`);
       if (t.parent !== undefined && (!Number.isInteger(t.parent) || (t.parent as number) < 0 || (t.parent as number) >= i))
         fail(`tag ${i}: "parent" must index an earlier tag`);
-      if (t.alt !== undefined && (typeof t.alt !== "string" || t.alt.length > 2000)) fail(`tag ${i}: "alt" must be a short string`);
+      if (t.alt !== undefined && typeof t.alt !== "string") fail(`tag ${i}: "alt" must be a string`);
+      if (t.alt) cap((t.alt as string).length, "maxLabelLength", `characters in the alt text of tag ${i}`);
     });
   }
 
   // Fields: elements whose text the server sets. Names as in the browser; the boxes are numbers.
   const fieldCount = Array.isArray(l.fields) ? l.fields.length : 0;
   if (l.fields !== undefined) {
-    if (!Array.isArray(l.fields) || l.fields.length > 10000) fail('"fields" must be an array of at most 10000');
+    if (!Array.isArray(l.fields)) fail('"fields" must be an array');
+    cap(fieldCount, "maxEntries", "fields");
     (l.fields as unknown[]).forEach((f0, i) => {
       if (!isObject(f0)) fail(`field ${i} must be an object`);
       const f = f0 as Record<string, unknown>;
@@ -490,10 +459,10 @@ export function validateLayout(
   // Prims: known types, finite geometry, balanced scopes, safe links, bounded text.
   if (!Array.isArray(l.prims)) fail('"prims" must be an array');
   const prims = l.prims as unknown[];
-  if (prims.length > lim.maxPrims)
-    fail(`${prims.length} prims, more than the limit of ${lim.maxPrims}`);
+  cap(prims.length, "maxPrims", "drawing operations");
   const images = isObject(l.images) ? l.images : fail('"images" must be an object');
-  if (!Array.isArray(l.styles) || l.styles.length > 100000) fail('"styles" must be an array');
+  if (!Array.isArray(l.styles)) fail('"styles" must be an array');
+  cap((l.styles as unknown[]).length, "maxEntries", "text styles");
   const styles = l.styles as unknown[];
   styles.forEach((style, i) => {
     if (
@@ -503,7 +472,7 @@ export function validateLayout(
       style.fontFamily.length > 1000 ||
       !num(style.fontSizePt) ||
       (style.fontSizePt as number) <= 0 ||
-      (style.fontSizePt as number) > 2000 ||
+      (style.fontSizePt as number) > MAX_PAGE_PT ||
       !num(style.ascent) ||
       !num(style.letterSpacingPt) ||
       !isObject(style.color) ||
@@ -511,8 +480,8 @@ export function validateLayout(
     )
       fail(`style ${i} is not a valid text style`);
   });
-  if (!Array.isArray(l.shared) || l.shared.length > lim.maxPrims)
-    fail('"shared" must be an array');
+  if (!Array.isArray(l.shared)) fail('"shared" must be an array');
+  cap((l.shared as unknown[]).length, "maxPrims", "shared values");
   const shared = l.shared as unknown[];
   shared.forEach((v, i) => {
     if (!(isObject(v) || Array.isArray(v)) || !finiteDeep(v, 4))
@@ -551,8 +520,8 @@ export function validateLayout(
       fail(`prim ${i}: "field" must index "fields"`);
     if ("place" in prim) fail(`prim ${i}: "place" is set by the server only`);
     if (prim.type === "text") {
-      if (typeof prim.text !== "string" || prim.text.length > 10000)
-        fail(`prim ${i}: "text" must be a string of at most 10000 characters`);
+      if (typeof prim.text !== "string") fail(`prim ${i}: "text" must be a string`);
+      cap((prim.text as string).length, "maxTextLength", `characters in the text of prim ${i}`);
       if (!Number.isInteger(prim.s) || (prim.s as number) < 0 || (prim.s as number) >= styles.length)
         fail(`prim ${i}: text "s" must index "styles"`);
       if (prim.alpha !== undefined && !num(prim.alpha)) fail(`prim ${i}: "alpha" must be a number`);
@@ -565,18 +534,18 @@ export function validateLayout(
       if (typeof prim.ref !== "string" || !hasOwn(images, prim.ref))
         fail(`prim ${i}: image "ref" is missing from "images"`);
     } else if (prim.type === "link") {
-      if (typeof prim.href !== "string" || prim.href.length > 4000)
-        fail(`prim ${i}: link needs an "href"`);
+      if (typeof prim.href !== "string") fail(`prim ${i}: link needs an "href"`);
+      cap((prim.href as string).length, "maxLinkLength", `characters in the link of prim ${i}`);
       if (prim.dest !== undefined) {
-        if (typeof prim.dest !== "string" || prim.dest.length > 500)
-          fail(`prim ${i}: link "dest" must be a short string`);
+        if (typeof prim.dest !== "string") fail(`prim ${i}: link "dest" must be a string`);
+        cap((prim.dest as string).length, "maxLinkLength", `characters in the link of prim ${i}`);
       } else if (!SAFE_LINK.test(prim.href as string)) {
         fail(`prim ${i}: only http, https, mailto and tel links are allowed`);
       }
     } else if (prim.type === "vector") {
       const shapes = prim.shapes;
-      if (!Array.isArray(shapes) || shapes.length > 20000)
-        fail(`prim ${i}: "shapes" must be an array of at most 20000`);
+      if (!Array.isArray(shapes)) fail(`prim ${i}: "shapes" must be an array`);
+      cap((shapes as unknown[]).length, "maxShapes", `shapes in the drawing of prim ${i}`);
       for (const s of shapes as unknown[]) {
         if (!isObject(s) || !Array.isArray(s.segments) || !Array.isArray(s.matrix))
           fail(`prim ${i}: each shape needs "segments" and "matrix"`);
@@ -615,10 +584,8 @@ export function validateLayout(
       pngPixels += view.getUint32(16) * view.getUint32(20);
     }
   }
-  if (pngPixels > lim.maxImagePixels)
-    fail(`PNG images total ${pngPixels} pixels, more than the limit of ${lim.maxImagePixels}`);
-  if (imageBytes > lim.maxImageBytes)
-    fail(`images total ${imageBytes} bytes, more than the limit of ${lim.maxImageBytes}`);
+  cap(pngPixels, "maxImagePixels", "pixels in all PNG images");
+  cap(imageBytes, "maxImageBytes", "bytes of images");
   let fontBytesTotal = 0;
   let fontCount = 0;
   for (const key of ["fonts", "fallbackFonts"] as const) {
@@ -630,9 +597,8 @@ export function validateLayout(
       fontCount++;
     }
   }
-  if (fontCount > lim.maxFonts) fail(`${fontCount} fonts, more than the limit of ${lim.maxFonts}`);
-  if (fontBytesTotal > lim.maxFontBytes)
-    fail(`fonts total ${fontBytesTotal} bytes, more than the limit of ${lim.maxFontBytes}`);
+  cap(fontCount, "maxFonts", "fonts");
+  cap(fontBytesTotal, "maxFontBytes", "bytes of fonts");
 
   // Everything else: the right shapes.
   const bands = (key: string) => {
@@ -650,7 +616,6 @@ export function validateLayout(
   const avoidList = l.avoid;
   if (
     !Array.isArray(avoidList) ||
-    avoidList.length > lim.maxPrims * 2 ||
     !avoidList.every(
       (b) =>
         Array.isArray(b) &&
@@ -660,34 +625,38 @@ export function validateLayout(
     )
   )
     fail('"avoid" must be a list of [top, bottom] or [top, bottom, 1 | 2]');
-  if (bands("breaks").length > 10000) fail('"breaks" is too long');
+  // Two for each drawing operation: its own, and its line's.
+  cap(Math.ceil((avoidList as unknown[]).length / 2), "maxPrims", "bands no page break may cut");
+  cap(bands("breaks").length, "maxEntries", "forced page breaks");
   const paragraphs = l.paragraphs;
   if (
     !Array.isArray(paragraphs) ||
-    paragraphs.length > lim.maxPrims ||
-    !paragraphs.every((p) => Array.isArray(p) && p.length % 2 === 0 && p.length <= 20000 && p.every(num))
+    !paragraphs.every((p) => Array.isArray(p) && p.length % 2 === 0 && p.every(num))
   )
     fail('"paragraphs" must be an array of [top, bottom, ...] line lists');
-  if (bands("repeats").length > 10000) fail('"repeats" is too long');
+  cap((paragraphs as unknown[]).length, "maxPrims", "paragraphs");
+  for (const p of paragraphs as number[][]) cap(p.length / 2, "maxEntries", "lines in one paragraph");
+  cap(bands("repeats").length, "maxEntries", "repeated table headers");
   const headings = bands("headings");
-  if (headings.length > 10000) fail('"headings" is too long');
+  cap(headings.length, "maxEntries", "headings");
   for (const h of headings) {
-    if (!isObject(h) || !num(h.level) || !num(h.y) || typeof h.text !== "string" || h.text.length > 1000)
-      fail('each heading needs "level", "y" and a short "text"');
+    if (!isObject(h) || !num(h.level) || !num(h.y) || typeof h.text !== "string")
+      fail('each heading needs "level", "y" and "text"');
+    cap((h as { text: string }).text.length, "maxLabelLength", "characters in a heading");
   }
   if (!isObject(l.anchors) || !Object.values(l.anchors).every(num))
     fail('"anchors" must map ids to positions');
-  if (Object.keys(l.anchors as object).length > 100000) fail('"anchors" is too long');
+  cap(Object.keys(l.anchors as object).length, "maxEntries", "link targets");
   for (const key of ["notes", "warnings"]) {
     if (!Array.isArray(l[key]) || !(l[key] as unknown[]).every((s) => typeof s === "string"))
       fail(`"${key}" must be an array of strings`);
   }
-  if (l.title !== undefined && (typeof l.title !== "string" || l.title.length > 1000))
-    fail('"title" must be a short string');
+  if (l.title !== undefined && typeof l.title !== "string") fail('"title" must be a string');
+  if (l.title) cap((l.title as string).length, "maxLabelLength", "characters in the title");
   if (l.language !== undefined && (typeof l.language !== "string" || l.language.length > 50))
     fail('"language" must be a short string');
   if (typeof l.bundledInter !== "boolean") fail('"bundledInter" must be true or false');
-  validateConfig(l.config, fail);
+  validateConfig(l.config, fail, cap);
 
   return l as unknown as PdfLayout;
 }
@@ -718,7 +687,16 @@ export function browserConfig(config: LayoutConfig): LayoutConfig {
   return out as LayoutConfig;
 }
 
-function validateConfig(config: unknown, fail: (m: string) => never): void {
+function validateConfig(
+  config: unknown,
+  fail: (m: string) => never,
+  cap: (count: number, name: keyof LayoutLimits, what: string) => void,
+): void {
+  /** A short text, within `maxLabelLength`. */
+  const label = (v: unknown, key: string) => {
+    if (typeof v !== "string") return fail(`"config.${key}" must be a string`);
+    cap(v.length, "maxLabelLength", `characters in "config.${key}"`);
+  };
   if (!isObject(config)) fail('"config" must be an object');
   const c = config as Record<string, unknown>;
   if (!finiteDeep(c, 6)) fail('"config" has a non-finite number or nests too deeply');
@@ -731,10 +709,12 @@ function validateConfig(config: unknown, fail: (m: string) => never): void {
     if (!isObject(c.metadata)) fail('"config.metadata" must be an object');
     for (const [k, v] of Object.entries(c.metadata as object)) {
       if (!METADATA_KEYS.has(k)) continue;
-      const ok = k === "keywords"
-        ? Array.isArray(v) && v.length <= 100 && v.every((w) => typeof w === "string" && w.length <= 200)
-        : typeof v === "string" && v.length <= 1000;
-      if (!ok) fail(`"config.metadata.${k}" must be a short string`);
+      if (k !== "keywords") label(v, `metadata.${k}`);
+      else if (!Array.isArray(v)) fail('"config.metadata.keywords" must be a list of strings');
+      else {
+        cap(v.length, "maxEntries", "keywords");
+        for (const word of v) label(word, "metadata.keywords");
+      }
     }
   }
   const page = c.page;
@@ -743,41 +723,42 @@ function validateConfig(config: unknown, fail: (m: string) => never): void {
   const p = page as Record<string, unknown>;
   if (isObject(p.size)) {
     const { width, height } = p.size as Record<string, unknown>;
-    if (!num(width) || !num(height) || (width as number) < 36 || (height as number) < 36 || (width as number) > 14400 || (height as number) > 14400)
-      fail('"config.page.size" must be between 36 and 14400 points each way');
+    if (!num(width) || !num(height) || (width as number) < 36 || (height as number) < 36 || (width as number) > MAX_PAGE_PT || (height as number) > MAX_PAGE_PT)
+      fail(`"config.page.size" must be between 36 and ${MAX_PAGE_PT} points each way`);
   } else if (p.size !== undefined && p.size !== "A4" && p.size !== "LETTER") {
     fail('"config.page.size" must be "A4", "LETTER" or { width, height }');
   }
   const m = p.margin;
-  const okMargin = (v: unknown) => v === undefined || (num(v) && (v as number) >= 0 && (v as number) <= 2000);
+  const marginRange = `"config.page.margin" must be between 0 and ${MAX_PAGE_PT} points`;
+  const okMargin = (v: unknown) => v === undefined || (num(v) && (v as number) >= 0 && (v as number) <= MAX_PAGE_PT);
   if (typeof m === "number") {
-    if (!okMargin(m)) fail('"config.page.margin" must be between 0 and 2000 points');
+    if (!okMargin(m)) fail(marginRange);
   } else if (m !== undefined) {
     if (!isObject(m) || !okMargin(m.top) || !okMargin(m.bottom) || !okMargin(m.left))
-      fail('"config.page.margin" must be between 0 and 2000 points');
+      fail(marginRange);
   }
   for (const key of ["header", "footer"]) {
     const t = p[key];
     if (t === undefined || t === null) continue;
     if (typeof t === "string") {
-      if (t.length > 1000) fail(`"config.page.${key}" is too long`);
+      label(t, `page.${key}`);
     } else if (isObject(t)) {
       for (const part of ["left", "center", "right", "fontFamily"]) {
         const v = t[part];
-        if (v !== undefined && (typeof v !== "string" || v.length > 1000))
-          fail(`"config.page.${key}.${part}" must be a short string`);
+        if (v !== undefined) label(v, `page.${key}.${part}`);
       }
-      if (t.fontSize !== undefined && (!num(t.fontSize) || (t.fontSize as number) <= 0 || (t.fontSize as number) > 200))
-        fail(`"config.page.${key}.fontSize" must be between 0 and 200`);
+      if (t.fontSize !== undefined && (!num(t.fontSize) || (t.fontSize as number) <= 0 || (t.fontSize as number) > MAX_PAGE_PT))
+        fail(`"config.page.${key}.fontSize" must be between 0 and ${MAX_PAGE_PT}`);
     } else fail(`"config.page.${key}" must be a string or an object`);
   }
   const wm = p.watermark;
   if (typeof wm === "string") {
-    if (wm.length > 200) fail('"config.page.watermark" is too long');
+    label(wm, "page.watermark");
   } else if (wm !== undefined && wm !== null) {
-    if (!isObject(wm) || typeof wm.text !== "string" || wm.text.length > 200) fail('"config.page.watermark" needs a short "text"');
+    if (!isObject(wm)) fail('"config.page.watermark" must be a string or an object');
     const w = wm as Record<string, unknown>;
-    if (w.fontSize !== undefined && (!num(w.fontSize) || (w.fontSize as number) <= 0 || (w.fontSize as number) > 1000)) fail('"config.page.watermark.fontSize" must be between 0 and 1000');
-    if (w.fontFamily !== undefined && (typeof w.fontFamily !== "string" || w.fontFamily.length > 200)) fail('"config.page.watermark.fontFamily" must be a short string');
+    label(w.text, "page.watermark.text");
+    if (w.fontSize !== undefined && (!num(w.fontSize) || (w.fontSize as number) <= 0 || (w.fontSize as number) > MAX_PAGE_PT)) fail(`"config.page.watermark.fontSize" must be between 0 and ${MAX_PAGE_PT}`);
+    if (w.fontFamily !== undefined) label(w.fontFamily, "page.watermark.fontFamily");
   }
 }

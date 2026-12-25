@@ -477,16 +477,13 @@ function svgSize(svg: LiteElement): Natural {
   return { w: w ?? (h !== null && ratio ? h * ratio : 300), h: h ?? (w !== null && ratio ? w / ratio : 150), ratio };
 }
 
-/** More pixels than this are not decoded: a small file can claim to be enormous. */
-const MAX_PIXELS = 100_000_000;
-
 export function imageAtom(ctx: Ctx, el: LiteElement, s: Computed, containing: number, alpha: number, measuring: boolean): (Atom & { width: number }) | null {
   const src = el.attrs.src ?? "";
   const svg = el.tag === "svg" ? el : ctx.svgs.get(src);
   const bytes = svg ? undefined : ctx.images.get(src);
   const natural: Natural | null = svg ? svgSize(svg) : bytes ? imageSize(bytes) : null;
-  if (bytes && natural && natural.w * natural.h > MAX_PIXELS) {
-    ctx.warnings.add(`an image of ${natural.w} x ${natural.h} pixels was left out: too large`);
+  if (bytes && natural && natural.w * natural.h > ctx.limits.maxImagePixels) {
+    ctx.warnings.add(`an image of ${natural.w} x ${natural.h} pixels was left out: too large; raise limits.maxImagePixels`);
     return null;
   }
   if (!natural || !natural.w || !natural.h) {

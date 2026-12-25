@@ -10,7 +10,7 @@
  */
 
 import type { PdfResult } from "./config.js";
-import { LayoutError } from "./core/wire.js";
+import { DEFAULT_MAX_BODY_BYTES, LayoutError, limitOf, resolveLimits, type LayoutLimits } from "./core/limits.js";
 import { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
 import { pdfFileName, pdfKey } from "./store-pdf.js";
 
@@ -29,6 +29,11 @@ export type PdfHandlerOptions<Req> = {
    */
   options?: (request: Req) => RenderLayoutOptions | Promise<RenderLayoutOptions>;
   /**
+   * How much a page may ask for, on every request: pages, images, text. Raise, lower, or switch off
+   * with `Infinity`; see `DEFAULT_LIMITS`. `options(request).limits` wins over these, one by one.
+   */
+  limits?: LayoutLimits;
+  /**
    * Store the PDF and answer with its link, instead of sending the PDF back. `key` names the PDF by
    * its content and options, so the same document gets the same key.
    */
@@ -37,7 +42,7 @@ export type PdfHandlerOptions<Req> = {
   find?: (key: string, context: { request: Req }) => Promise<StoredPdf | null | undefined>;
   /** The downloaded file's name when the PDF itself is sent back. Default "document.pdf". */
   filename?: string | ((request: Req) => string);
-  /** Largest request body, in bytes. Default 30 MB. */
+  /** Largest request body as sent (gzipped), in bytes. Default 30 MB. `Infinity` for any size. */
   maxBodyBytes?: number;
   /** PDFs written at once; more wait their turn. Default 4. */
   concurrency?: number;
@@ -50,13 +55,13 @@ export type PdfHandlerOptions<Req> = {
 /** The parts of an answer, for any framework. */
 export type PdfAnswer = { status: number; headers: Record<string, string>; body: Uint8Array | string };
 
-const MB = 1024 * 1024;
-
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
 }
+
+const tooLarge = (max: number) => new HttpError(413, `The page is larger than the ${max} bytes this server accepts (maxBodyBytes).`);
 
 const json = (status: number, value: unknown): PdfAnswer => ({
   status,
@@ -89,8 +94,13 @@ function createGate(limit: number, maxQueue: number) {
  * and writing HTTP.
  */
 export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
-  const maxBodyBytes = options.maxBodyBytes ?? 30 * MB;
-  const gate = createGate(Math.max(1, options.concurrency ?? 4), Math.max(0, options.maxQueue ?? 64));
+  // Checked now, so that a mistake shows when the server starts.
+  const maxBodyBytes = limitOf("maxBodyBytes", options.maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
+  const limits = resolveLimits(options.limits);
+  const gate = createGate(
+    Math.max(1, limitOf("concurrency", options.concurrency, 4)),
+    limitOf("maxQueue", options.maxQueue, 64),
+  );
 
   const authorize = async (request: Req): Promise<PdfAnswer | null> => {
     if (options.authorize && !(await options.authorize(request))) {
@@ -102,7 +112,7 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
   const respond = async (body: Uint8Array, request: Req): Promise<PdfAnswer> => {
     try {
       if (!body.byteLength) throw new LayoutError("the request has no body");
-      if (body.byteLength > maxBodyBytes) throw new HttpError(413, "The page is too large to send.");
+      if (body.byteLength > maxBodyBytes) throw tooLarge(maxBodyBytes);
       const render = (await options.options?.(request)) ?? {};
       // Everything that decides the PDF: the page, and the options only the server knows.
       const key = await pdfKey(
@@ -115,7 +125,7 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
         const existing = await options.find?.(key, { request });
         if (existing) return json(200, existing);
       }
-      const pdf = await gate(() => renderLayout(body, render));
+      const pdf = await gate(() => renderLayout(body, { ...render, limits: resolveLimits(limits, render.limits) }));
       if (options.save) return json(200, await options.save(pdf, { key, request }));
       const name =
         typeof options.filename === "function" ? options.filename(request) : (options.filename ?? "document.pdf");
@@ -145,7 +155,7 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
 /** Reads a web request's body, up to `max` bytes. */
 async function readWebBody(request: Request, max: number): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length"));
-  if (declared > max) throw new HttpError(413, "The page is too large to send.");
+  if (declared > max) throw tooLarge(max);
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -156,7 +166,7 @@ async function readWebBody(request: Request, max: number): Promise<Uint8Array> {
     total += value.byteLength;
     if (total > max) {
       await reader.cancel();
-      throw new HttpError(413, "The page is too large to send.");
+      throw tooLarge(max);
     }
     chunks.push(value);
   }
@@ -193,8 +203,8 @@ export function createPdfHandler(
     try {
       body = await readWebBody(request, responder.maxBodyBytes);
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : 400;
-      return toResponse(json(status, { error: status === 413 ? "The page is too large to send." : "The body could not be read." }));
+      if (error instanceof HttpError) return toResponse(json(error.status, { error: error.message }));
+      return toResponse(json(400, { error: "The body could not be read." }));
     }
     return toResponse(await responder.respond(body, request));
   };
@@ -229,14 +239,14 @@ async function readNodeBody(req: NodeRequest, max: number): Promise<Uint8Array> 
     throw new HttpError(400, "A JSON body parser read the page first. Send it as application/octet-stream.");
   }
   const declared = Number(req.headers["content-length"]);
-  if (declared > max) throw new HttpError(413, "The page is too large to send.");
+  if (declared > max) throw tooLarge(max);
   const source = req.raw ?? req;
   const chunks: Uint8Array[] = [];
   let total = 0;
   for await (const chunk of source) {
     const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
     total += bytes.byteLength;
-    if (total > max) throw new HttpError(413, "The page is too large to send.");
+    if (total > max) throw tooLarge(max);
     chunks.push(bytes);
   }
   return concat(chunks, total);

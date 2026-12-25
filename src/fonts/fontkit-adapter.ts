@@ -20,6 +20,7 @@
 
 import { createLru, type Lru } from "../core/lru.js";
 import type { NativeFontTools } from "./native.js";
+import { LayoutError } from "../core/limits.js";
 
 type Settings = Record<string, number>;
 
@@ -386,11 +387,52 @@ function unpackedSize(font: FontkitFont, fileSize: number): number {
 }
 
 /**
+ * What a WOFF or WOFF2 file says its tables unpack to, from its table directory; 0 for other files,
+ * which are not packed. Unpacking stops at the declared sizes, so this is the most memory it takes.
+ */
+export function declaredSize(b: Uint8Array): number {
+  const kind = String.fromCharCode(...b.subarray(0, 4));
+  if ((kind !== "wOFF" && kind !== "wOF2") || b.length < 48) return 0;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const count = view.getUint16(12);
+  let total = 0;
+  if (kind === "wOFF") {
+    for (let i = 0, at = 44; i < count && at + 20 <= b.length; i++, at += 20) total += view.getUint32(at + 12);
+    return total;
+  }
+  let at = 48;
+  const base128 = (): number => {
+    let v = 0;
+    for (let i = 0; i < 5; i++) {
+      const byte = b[at++] ?? 0;
+      v = v * 128 + (byte & 0x7f);
+      if (!(byte & 0x80)) break;
+    }
+    return v;
+  };
+  for (let i = 0; i < count && at < b.length; i++) {
+    const flags = b[at++]!;
+    const tag = flags & 0x3f;
+    let custom = "";
+    if (tag === 0x3f) {
+      custom = String.fromCharCode(...b.subarray(at, at + 4));
+      at += 4;
+    }
+    const length = base128();
+    // glyf and loca are transformed unless their version is 3, other tables unless it is 0.
+    const glyphs = tag === 10 || tag === 11 || custom === "glyf" || custom === "loca";
+    const transformed = glyphs ? flags >> 6 !== 3 : flags >> 6 !== 0;
+    total += Math.max(length, transformed ? base128() : 0);
+  }
+  return total;
+}
+
+/**
  * Wraps fontkit's `create` for pdf-lib's `registerFontkit`. With `native` (on a server), a font
  * file already parsed for an earlier document is reused. It is found by a hash of its content,
  * never by its name, so one client's file cannot stand in for another's.
  */
-export function adaptFontkit<T extends FontkitLike>(fontkit: T, native?: NativeFontTools | null): T {
+export function adaptFontkit<T extends FontkitLike>(fontkit: T, native?: NativeFontTools | null, maxUnpackedBytes = Infinity): T {
   let parsed: Lru<string, FontkitFont> | undefined;
   if (native) {
     parsed = parsedFonts.get(fontkit);
@@ -400,6 +442,11 @@ export function adaptFontkit<T extends FontkitLike>(fontkit: T, native?: NativeF
     ...fontkit,
     create(bytes: Uint8Array, postscriptName?: string) {
       const settings = variations.get(bytes);
+      // Checked for every document, as a remembered font may have been let in by a higher limit.
+      const unpacked = declaredSize(bytes);
+      if (unpacked > maxUnpackedBytes) {
+        throw new LayoutError(`a font unpacks to ${unpacked} bytes, more than the limit of ${maxUnpackedBytes}; raise limits.maxUnpackedFontBytes`);
+      }
       const key = native
         ? JSON.stringify([native.sha256(bytes), settings ?? null, postscriptName ?? null])
         : "";

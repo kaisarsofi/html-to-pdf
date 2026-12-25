@@ -21,8 +21,27 @@ All notable changes to this project are documented here. The format follows
 - **Values only the server decides.** Elements marked `data-pdf-field="name"` have their text
   replaced by the server's `fields: { name: value }`, aligned as the element's text was. A layout
   that lacks a required field is refused, so a user cannot edit a price or a name before sending.
+- **Every limit can be changed.** `limits` now covers width, shapes, list entries, and text, label and link
+  length too, and is accepted by the handlers and `/lite` as well. Raise one, lower it, or switch it off with
+  `Infinity`; a value that makes no sense throws a `RangeError`, and an error names the limit to raise.
+  `images.maxSvgShapes` and `images.maxWordPictures` do the same in the browser. No existing default is
+  stricter, and several are looser. New: a font may unpack to at most 200 MB (`maxUnpackedFontBytes`).
+  See [docs/limits.md](./docs/limits.md).
 - `onProgress` reports how much of the page has been measured, and measuring now pauses every 30 ms
   so a long page stays responsive.
+
+### Fixed
+
+- An upload that was cut off, or unpacks to more than `limits.maxLayoutBytes`, throws `LayoutError`, so an
+  endpoint answers `400`; it was a plain error, and a `500`. So do a document over `limits.maxPages` and one
+  whose margins leave no room for content.
+- The build clears earlier output first. A package made in a folder with an older build in it also held two
+  fonts nothing used (0.8 MB packed).
+
+### Stored PDFs
+
+- `pdfKey`, `storePdf` and the handlers name a PDF by its content and this package's version. Moving to this
+  version writes stored PDFs again on their next request; older files stay where they are.
 
 ### Security
 
@@ -43,7 +62,7 @@ All notable changes to this project are documented here. The format follows
   `limits`). Image and font URLs in it are never fetched, and only http, https, mailto and tel
   links are kept. The server can override any option the client sent.
 - **Server-started PDFs.** `pdfFromPage()` from the new `@kaisarsofi/html-to-pdf/headless` entry
-  point measures HTML or a URL in a Playwright or Puppeteer page you provide, by injecting a 19 KB
+  point measures HTML or a URL in a Playwright or Puppeteer page you provide, by injecting a 32 KB
   (gzipped) script, and writes the PDF in Node.
 - **Less to set up for PDFs on a server.** In the browser, `openPdf('#invoice', '/api/pdf')` measures, sends and
   opens the result in a tab; `requestPdf()` returns the server's answer, and `layoutFile()` the file to send. On

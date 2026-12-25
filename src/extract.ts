@@ -154,9 +154,10 @@ export async function measure(root: Element, cfg: ResolvedConfig, doc: Document)
   const layout = await analyzeLayout(root, {
     skip: skipSelector(cfg),
     tags: cfg.tagged,
+    maxSvgShapes: cfg.images.maxSvgShapes,
     ...(cfg.onProgress ? { onProgress: cfg.onProgress } : {}),
     rasterText: cfg.rasterFallback
-      ? { covered: (cp) => ranges.some((r) => unicodeRangeCovers(r, cp)) }
+      ? { covered: (cp) => ranges.some((r) => unicodeRangeCovers(r, cp)), max: cfg.images.maxWordPictures }
       : false,
   });
   if (!layout.width || !layout.height) {

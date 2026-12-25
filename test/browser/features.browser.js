@@ -775,3 +775,29 @@ test('onProgress: measuring a long page reports progress and ends at 1', async (
   assert.equal(seen[seen.length - 1], 1);
   assert.ok(seen.every((v, i) => i === 0 || v >= seen[i - 1]), 'never goes back');
 });
+
+test('images.maxSvgShapes decides when a drawing becomes a picture; images.maxWordPictures how many words may', async () => {
+  const svg = `<svg width="100" height="20">${'<rect width="1" height="1"/>'.repeat(700)}</svg>`;
+  const words = Array.from({ length: 6 }, (_, i) => `<p>\u{1F600}${i}</p>`).join('');
+  const page = await openPage(browser, '/feature.html', { html: doc(svg + words) });
+  const measure = (images) => runInPage(page, async (lib, cfg) => {
+    const layout = await lib.extractLayout('#doc', { logWarnings: false, render: false, images: cfg });
+    const kinds = layout.prims.map((p) => p.type);
+    return {
+      vectors: kinds.filter((t) => t === 'vector').length,
+      pictures: layout.prims.filter((p) => p.rasterRef).length,
+      notes: layout.notes.join(),
+    };
+  }, images);
+  const usual = await measure({});
+  const all = await measure({ maxSvgShapes: Infinity, maxWordPictures: Infinity });
+  const few = await measure({ maxSvgShapes: 699, maxWordPictures: 2 });
+  await page.context().close();
+  assert.equal(usual.vectors, 0, 'past 600 shapes it is a picture');
+  assert.equal(all.vectors, 1, 'and vectors again with the limit off');
+  assert.equal(few.vectors, 0);
+  assert.equal(all.pictures, usual.pictures);
+  assert.ok(usual.pictures >= 6, `${usual.pictures}`);
+  assert.equal(few.pictures, 2);
+  assert.match(few.notes, /images\.maxWordPictures/);
+});

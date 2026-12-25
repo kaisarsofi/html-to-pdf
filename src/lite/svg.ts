@@ -14,7 +14,6 @@ import type { LiteElement, LiteNode } from "./html.js";
 import { averageColor, isTranslucent, rasterGradient } from "./paint.js";
 
 /** Drawn elements per SVG, so that `use` of `use` of `use` cannot run away. */
-const MAX_ELEMENTS = 20_000;
 const SHAPES = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
 const NOTHING = new Set(["defs", "title", "desc", "metadata", "style", "script", "symbol", "clippath", "lineargradient", "radialgradient", "marker"]);
 const INHERITED = ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "fill-rule", "fill-opacity", "stroke-opacity", "color", "font-family", "font-size", "font-weight", "font-style", "text-anchor"];
@@ -115,7 +114,7 @@ export function svgPrims(ctx: Ctx, svg: LiteElement, x: number, y: number, w: nu
   const out: Prim[] = [];
   const ids = idsOf(svg);
   const using = new Set<LiteElement>();
-  let left = MAX_ELEMENTS;
+  let left = ctx.limits.maxShapes;
   /** the size percentages are of */
   let view = { w, h };
   let ink: Rect | null = null;
@@ -433,7 +432,7 @@ export function svgPrims(ctx: Ctx, svg: LiteElement, x: number, y: number, w: nu
 
   view = viewBoxOf(svg) ?? { w, h };
   children(svg.children, viewport(svg, { x, y, w, h }), 1, []);
-  if (left <= 0) ctx.warnings.add("an SVG has too many elements; the rest were left out");
+  if (left <= 0) ctx.warnings.add(`an SVG has more than ${ctx.limits.maxShapes} elements; the rest were left out. Raise limits.maxShapes`);
   // Browsers cut an SVG at its box. (Said only when something reaches past it.)
   const reach = ink as Rect | null;
   if (reach && (reach.x < x - 0.5 || reach.y < y - 0.5 || reach.x + reach.w > x + w + 0.5 || reach.y + reach.h > y + h + 0.5)) {

@@ -36,6 +36,7 @@ export type Ctx = {
   svgs: Map<string, LiteElement>;
   /** how deep inside items being laid out again we are; past a few, they are not */
   relayouts: number;
+  limits: { maxImagePixels: number; maxShapes: number };
 };
 
 /** What a box passes to the text inside it, beyond inherited CSS. */

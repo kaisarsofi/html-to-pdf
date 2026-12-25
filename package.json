@@ -83,7 +83,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "build": "node scripts/build-fonts.mjs && tsc && node scripts/copy-worker.mjs && node scripts/build-browser-bundle.mjs",
+    "build": "node scripts/clean.mjs && node scripts/build-fonts.mjs && tsc && node scripts/copy-worker.mjs && node scripts/build-browser-bundle.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test test/*.test.js",
     "test:browser": "npm run build && node --test --test-concurrency=1 test/browser/*.browser.js",

@@ -110,6 +110,8 @@ async function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
 export type ExtractOptions = {
   /** Elements matching this selector (and their contents) are left out of the PDF. */
   skip?: string;
+  /** An `<svg>` with more shapes is embedded as a picture. Default 600. */
+  maxSvgShapes?: number;
   /**
    * Also draw words that may lack a font as pictures (see raster-text.ts). `covered` says which
    * extra code points a font the PDF will have is known to draw; `scale` is device pixels per CSS
@@ -334,7 +336,7 @@ export async function analyzeLayout(
     const opt = options.rasterText;
     if (!opt || !mayNeedRaster(text, opt.covered)) return undefined;
     if (rasterCount >= (opt.max ?? 5000)) {
-      noteOnce("raster-max", "more words than the limit needed drawing as pictures; the rest may show as \"?\"");
+      noteOnce("raster-max", `more than ${opt.max ?? 5000} words needed drawing as pictures; the rest may show as "?". Raise images.maxWordPictures, or give a font that has them`);
       return undefined;
     }
     rasterCount++;
@@ -1064,7 +1066,7 @@ export async function analyzeLayout(
     "clippath",
     "filter",
   ]);
-  const MAX_SHAPES = 600;
+  const maxShapes = options.maxSvgShapes ?? 600;
 
   const compose = (p: Matrix, c: Matrix): Matrix => [
     p[0] * c[0] + p[2] * c[1],
@@ -1201,7 +1203,7 @@ export async function analyzeLayout(
           dash: dash.length ? dash : null,
           opacity: opacity * (fill ? fillOpacity : strokeOpacity),
         });
-        if (shapes.length > MAX_SHAPES) {
+        if (shapes.length > maxShapes) {
           ok = false;
           return;
         }

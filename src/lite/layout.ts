@@ -386,11 +386,12 @@ export function layoutDocument(
   width: number,
   images: Map<string, Uint8Array>,
   tagged: boolean,
+  limits: Ctx["limits"],
   svgs: Map<string, LiteElement> = new Map(),
 ): { layout: Layout; warnings: string[] } {
   const ctx: Ctx = {
     m, styles, images, prims: [], avoid: [], breaks: [], paragraphs: [], repeats: [], headings: [], anchors: [],
-    warnings: new Set(), keepFrom: null, tags: tagged ? [] : null, tagOf: new Map(), widths: new Map(), collapsed: new Map(), svgs, relayouts: 0,
+    warnings: new Set(), keepFrom: null, tags: tagged ? [] : null, tagOf: new Map(), widths: new Map(), collapsed: new Map(), svgs, relayouts: 0, limits,
   };
   colorClippedText(styles);
   for (const [el, s] of [...styles]) if (/table$/.test(s.display ?? "") && s["border-collapse"] === "collapse") collapseBorders(ctx, el, s);

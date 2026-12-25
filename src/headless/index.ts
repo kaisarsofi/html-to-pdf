@@ -65,6 +65,10 @@ function sendable(config: PdfConfig = {}): PdfConfig {
   const out: PdfConfig = { ...rest, logWarnings: false };
   if (images) {
     const { loader: _loader, ...plain } = images;
+    // Puppeteer sends arguments as JSON, which has no Infinity.
+    for (const key of ["maxSvgShapes", "maxWordPictures"] as const) {
+      if (plain[key] === Infinity) plain[key] = Number.MAX_SAFE_INTEGER;
+    }
     out.images = plain;
   }
   return out;

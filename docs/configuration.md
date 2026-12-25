@@ -115,6 +115,8 @@ See [images.md](./images.md).
 | `images.quality` | `0.95` | JPEG quality for photos that are reduced. |
 | `images.recompressAbove` | `1.5` | Leave an image untouched unless it is more than this many times larger than needed. |
 | `images.resample` | `true` | `false` embeds every image exactly as fetched. |
+| `images.maxSvgShapes` | `600` | An `<svg>` is drawn as vectors up to this many shapes, and embedded as a picture past it. `Infinity` for no limit. |
+| `images.maxWordPictures` | `5000` | How many words `rasterFallback` may draw as pictures. `Infinity` for no limit. |
 | `images.loader` | none | Called for an image the browser will not let the page read. |
 
 ## Other
@@ -176,4 +178,4 @@ See [iOS download troubleshooting](./troubleshooting.md#on-an-iphone-the-pdf-ope
 `openPdf`, `requestPdf`, `layoutFile` and `extractLayout` take the same options as `generatePdf`, as their
 last argument. `storePdf` and `renderLayout` from `@kaisarsofi/html-to-pdf/server` write the PDF. See
 [server.md](./server.md#what-the-server-can-override) for the options they add (`config` overrides, `fonts`,
-`limits`).
+[`limits`](./limits.md)).

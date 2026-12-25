@@ -13,7 +13,6 @@ import type { FontSource } from "./core/font-registry.js";
 import { renderLayoutPdf } from "./core/render.js";
 import {
   browserConfig,
-  DEFAULT_LIMITS,
   deserializeFonts,
   toLayout,
   validateLayout,
@@ -24,6 +23,7 @@ import {
   type WireTextPrim,
   LayoutError,
 } from "./core/wire.js";
+import { resolveLimits } from "./core/limits.js";
 import { loadBundledInter } from "./fonts/bundled.js";
 
 export type RenderLayoutOptions = {
@@ -43,7 +43,10 @@ export type RenderLayoutOptions = {
   bundledInter?: boolean;
   /** Overrides the automatically loaded fontkit. */
   fontkit?: unknown;
-  /** Caps on what the layout may contain; see `DEFAULT_LIMITS`. */
+  /**
+   * How much the layout may ask for: raise, lower, or switch off with `Infinity`. What you leave out
+   * keeps its default (`DEFAULT_LIMITS`). Yours only: a layout cannot change them.
+   */
   limits?: LayoutLimits;
   /**
    * Text the server writes itself, by `data-pdf-field` name: `{ total: '₹12,400', name: 'A. Khan' }`.
@@ -66,7 +69,9 @@ export function applyFields(
   wire: PdfLayout,
   values: Record<string, string | number>,
   require = true,
+  limits?: LayoutLimits,
 ): PdfLayout {
+  const { maxTextLength } = resolveLimits(limits);
   const boxes = wire.fields ?? [];
   const wanted = new Map<string, string>();
   for (const [name, value] of Object.entries(values)) {
@@ -74,7 +79,9 @@ export function applyFields(
       throw new LayoutError(`field "${name}" must be given a string or a number`);
     }
     const text = String(value).replace(/[\r\n\t]+/g, " ");
-    if (text.length > 10000) throw new LayoutError(`field "${name}" is longer than 10000 characters`);
+    if (text.length > maxTextLength) {
+      throw new LayoutError(`field "${name}" has ${text.length} characters, more than the limit of ${maxTextLength}; raise limits.maxTextLength`);
+    }
     wanted.set(name, text);
   }
   const found = new Set<string>();
@@ -131,17 +138,17 @@ export async function renderLayout(
   input: PdfLayout | string | Uint8Array | ArrayBuffer,
   options: RenderLayoutOptions = {},
 ): Promise<PdfResult> {
-  const limits = options.limits ?? {};
+  const limits = resolveLimits(options.limits);
   // Bytes: the request body as it arrived, gzipped by packLayout() or plain JSON.
   const source =
     input instanceof Uint8Array || input instanceof ArrayBuffer
       ? await unpackLayout(
           input instanceof Uint8Array ? input : new Uint8Array(input),
-          limits.maxLayoutBytes ?? DEFAULT_LIMITS.maxLayoutBytes,
+          limits.maxLayoutBytes,
         )
       : input;
   let wire = validateLayout(source, limits);
-  if (options.fields) wire = applyFields(wire, options.fields, options.requireFields !== false);
+  if (options.fields) wire = applyFields(wire, options.fields, options.requireFields !== false, limits);
   const requested = options.ignoreLayoutConfig
     ? (options.config ?? {})
     : mergeConfig(browserConfig(wire.config), options.config);
@@ -175,6 +182,7 @@ export async function renderLayout(
     ...(wire.language ? { language: wire.language } : {}),
     fetch: false,
     warnings: wire.warnings,
-    maxPages: limits.maxPages ?? 1000,
+    maxPages: limits.maxPages,
+    maxUnpackedFontBytes: limits.maxUnpackedFontBytes,
   });
 }
