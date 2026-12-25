@@ -18,6 +18,15 @@ All notable changes to this project are documented here. The format follows
 - **Server-started PDFs.** `pdfFromPage()` from the new `@kaisarsofi/html-to-pdf/headless` entry
   point measures HTML or a URL in a Playwright or Puppeteer page you provide, by injecting a 19 KB
   (gzipped) script, and writes the PDF in Node.
+- **Less to set up for PDFs on a server.** In the browser, `openPdf('#invoice', '/api/pdf')` measures, sends and
+  opens the result in a tab; `requestPdf()` returns the server's answer, and `layoutFile()` the file to send. On
+  the server, `storePdf()` writes a PDF once and returns the stored one while nothing has changed;
+  `acceptLayouts()` prepares Fastify and NestJS; `pdfKey()`, `pdfFileName()`, `LAYOUT_CONTENT_TYPE` and `VERSION`
+  are there to build your own.
+- React: `usePdf()` has `open()` and `request()` for PDFs a server writes, and takes a ref you already have. The new
+  `@kaisarsofi/html-to-pdf/react-lazy` entry point has the same bindings and loads the library on first use.
+- `protect` is accepted by TypeScript in `renderLayout`'s `config`, as documented.
+- [docs/recipes.md](./docs/recipes.md): complete setups for common jobs.
 - `page.header` and `page.footer`: text in the page margins, with `{page}`, `{pages}`, `{title}`
   and `{date}` tokens.
 - A table's `<thead>` repeats at the top of each page the table continues on
@@ -89,6 +98,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Writing a PDF takes about half the time**, less again when a server has seen the font before.
+  Each word is shaped once instead of up to three times. On Node, a parsed font is reused by later
+  documents (found by its content), and WOFF2 files and images use the native Brotli and deflate.
+- `extractLayout` sends only the font files for scripts the document contains. `next/font` splits
+  Inter into seven files; an English page now uploads one.
 - A heading, a `<thead>`, or anything with `break-after: avoid` is no longer left alone at the
   foot of a page; it moves to the next page with the line that follows it. Set
   `page.keepHeadingsWithNext: false` for the old behaviour.
@@ -97,6 +111,14 @@ All notable changes to this project are documented here. The format follows
   skipped when the live element is measured, as they were already removed from the desktop copy.
 
 ### Fixed
+
+- **Text shadows were missing from the second export on.** The canvas that draws them (and words no
+  font has, such as emoji) was kept from the first export's copy of the page, which is gone by then.
+- **A letter could vanish from the PDF with a variable web font.** fontkit writes a glyph's
+  repeated flags only when a different flag follows, so a glyph whose last points share a flag
+  (the `x` of the Inter that `next/font` serves) was written corrupt and drawn as a gap: "explore"
+  came out as "e plore". Subset glyphs are now written by this package, with whole-number
+  coordinates, and a test compares every written glyph with its source outline.
 
 - A line that started exactly at a page break was also drawn, clipped out of sight, at the
   bottom of the page before. It was invisible, but copy, search and screen readers found the line

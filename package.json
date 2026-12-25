@@ -62,6 +62,10 @@
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"
     },
+    "./react-lazy": {
+      "types": "./dist/react-lazy.d.ts",
+      "default": "./dist/react-lazy.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

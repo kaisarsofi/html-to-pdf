@@ -26,9 +26,9 @@ export type RenderLayoutOptions = {
   /**
    * Options that override the ones the layout was extracted with, field by field (`page` merges
    * one level deep). On a server, set here whatever the client must not decide: a fixed footer,
-   * the page size, the metadata.
+   * the page size, the metadata, a password (`protect`).
    */
-  config?: LayoutConfig;
+  config?: LayoutConfig & Pick<PdfConfig, "protect">;
   /** Ignore the layout's own options entirely and use only `config`. Default false. */
   ignoreLayoutConfig?: boolean;
   /** Extra fonts to embed, as bytes (a server reads them from disk). They take precedence. */

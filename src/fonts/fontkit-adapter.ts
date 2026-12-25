@@ -18,6 +18,9 @@
  * returns a view of the same bytes that, when pdf-lib passes it to `create`, yields that instance.
  */
 
+import { createLru, type Lru } from "../core/lru.js";
+import type { NativeFontTools } from "./native.js";
+
 type Settings = Record<string, number>;
 
 type FontkitGlyph = {
@@ -29,7 +32,8 @@ type FontkitGlyph = {
 type FontkitFont = {
   constructor: new (stream: unknown, coords: number[] | null) => FontkitFont;
   stream: { buffer: unknown; constructor: new (buffer: unknown) => { pos: number } };
-  directory: { tables: Record<string, unknown> };
+  directory: { tables: Record<string, unknown>; totalCompressedSize?: number };
+  layout(text: string, features?: unknown): unknown;
   fvar?: { axis: { axisTag: string; minValue: number; maxValue: number; defaultValue: number }[] };
   /** only WOFF2 fonts have it */
   _decompress?: unknown;
@@ -173,6 +177,78 @@ function emptyGlyph(
   return empty;
 }
 
+type PathLike = {
+  commands: { command: string; args: number[] }[];
+  bbox: { minX: number; minY: number; maxX: number; maxY: number };
+};
+
+/**
+ * Writes one outline as a TrueType `glyf` entry. fontkit's own `encodeSimple` writes a flag's
+ * repeat count only when a different flag follows, so a glyph whose last points share a flag
+ * (the `x` of Inter) ends with a dangling repeat and decodes to garbage: that letter silently
+ * vanishes from the PDF. This writes every flag out, never repeating, and rounds the coordinates
+ * (a variation leaves fractions, and a `glyf` entry stores whole numbers).
+ */
+function encodeOutline(path: PathLike): number[] {
+  const points: { x: number; y: number; onCurve: boolean }[] = [];
+  const ends: number[] = [];
+  for (const { command, args } of path.commands) {
+    if (command === "closePath") {
+      ends.push(points.length - 1);
+      continue;
+    }
+    for (let i = 0; i < args.length; i += 2) {
+      // a quadratic's first pair is its off-curve control point, every other point is on the curve
+      const offCurve = command === "quadraticCurveTo" && i === 0;
+      points.push({ x: Math.round(args[i]!), y: Math.round(args[i + 1]!), onCurve: !offCurve });
+    }
+  }
+  if (points.length && ends[ends.length - 1] !== points.length - 1) ends.push(points.length - 1);
+
+  const out: number[] = [];
+  const u16 = (v: number) => out.push((v >> 8) & 255, v & 255);
+  const bbox = path.bbox;
+  u16(ends.length);
+  for (const v of [bbox.minX, bbox.minY, bbox.maxX, bbox.maxY]) u16(Math.round(v) & 0xffff);
+  for (const end of ends) u16(end);
+  u16(0); // no instructions
+
+  const flags: number[] = [];
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let lastX = 0;
+  let lastY = 0;
+  const delta = (d: number, shortBit: number, sameBit: number, into: number[]) => {
+    if (d === 0) return sameBit;
+    if (Math.abs(d) <= 255) {
+      into.push(Math.abs(d));
+      return shortBit | (d > 0 ? sameBit : 0);
+    }
+    into.push((d >> 8) & 255, d & 255);
+    return 0;
+  };
+  for (const pt of points) {
+    flags.push(
+      (pt.onCurve ? 1 : 0) | delta(pt.x - lastX, 2, 16, xs) | delta(pt.y - lastY, 4, 32, ys),
+    );
+    lastX = pt.x;
+    lastY = pt.y;
+  }
+  out.push(...flags, ...xs, ...ys);
+  while (out.length % 4) out.push(0); // glyphs are 4-byte aligned
+  return out;
+}
+
+/** Bytes in fontkit's own Buffer class, taken from a real encoded glyph (see `emptyGlyph`). */
+function fontkitBuffer(
+  font: FontkitFont,
+  encoder: { encodeSimple(path: unknown, instructions: unknown[]): Uint8Array },
+  bytes: number[],
+): Uint8Array {
+  const sample = emptyGlyph(font, encoder) as Uint8Array & { constructor: { from(b: number[]): Uint8Array } };
+  return sample.constructor.from(bytes);
+}
+
 /** Makes the font's subsets re-encode every glyph from its outline (see the file comment). */
 function reencodeSubsets(font: FontkitFont): void {
   const createSubset = font.createSubset.bind(font);
@@ -184,7 +260,9 @@ function reencodeSubsets(font: FontkitFont): void {
       const glyph = this.font.getGlyph(gid);
       // An empty glyph (a space) has no outline; fontkit itself never encodes one.
       const empty = !(glyph.path as { commands: unknown[] }).commands.length;
-      const bytes = empty ? emptyGlyph(this.font, encoder) : encoder.encodeSimple(glyph.path, []);
+      const bytes = empty
+        ? emptyGlyph(this.font, encoder)
+        : fontkitBuffer(this.font, encoder, encodeOutline(glyph.path as PathLike));
       this.glyf.push(bytes);
       this.loca.offsets.push(this.offset);
       this.hmtx.metrics.push({
@@ -198,17 +276,106 @@ function reencodeSubsets(font: FontkitFont): void {
   };
 }
 
-/** Wraps fontkit's `create` for pdf-lib's `registerFontkit`. */
-export function adaptFontkit<T extends FontkitLike>(fontkit: T): T {
+/** Words remembered per font, and the longest text worth remembering. */
+const MAX_SHAPED = 1000;
+const MAX_SHAPED_LENGTH = 64;
+
+/**
+ * Shaping (choosing and placing glyphs) is most of the work of writing a PDF, and pdf-lib asks for
+ * it again each time a word is measured or written. The answer depends only on the font and the
+ * text, so each word is shaped once.
+ */
+function rememberShaping(font: FontkitFont): void {
+  const shape = font.layout.bind(font);
+  const shaped = createLru<string, unknown>(MAX_SHAPED);
+  font.layout = (text, ...rest) => {
+    if (text.length > MAX_SHAPED_LENGTH || rest.some((r) => r !== undefined))
+      return shape(text, ...rest);
+    let run = shaped.get(text);
+    if (!run) shaped.set(text, (run = shape(text)));
+    return run;
+  };
+}
+
+type Woff2Font = {
+  _decompressed?: boolean;
+  _dataPos: number;
+  stream: {
+    pos: number;
+    readBuffer(length: number): Uint8Array & { constructor: { from(b: Uint8Array): Uint8Array } };
+    constructor: new (buffer: unknown) => Woff2Font["stream"];
+  };
+  directory: {
+    totalCompressedSize: number;
+    tables: Record<string, { offset: number; length: number; transformLength?: number | null }>;
+  };
+};
+
+const nativeWoff2Classes = new WeakSet<object>();
+
+/** fontkit's `_decompress` for WOFF2, with the runtime's Brotli in place of the JavaScript one. */
+function decompressNatively(font: FontkitFont, native: NativeFontTools): void {
+  const proto = Object.getPrototypeOf(font) as { _decompress(this: Woff2Font): void };
+  if (nativeWoff2Classes.has(proto)) return;
+  nativeWoff2Classes.add(proto);
+  proto._decompress = function () {
+    if (this._decompressed) return;
+    this.stream.pos = this._dataPos;
+    const packed = this.stream.readBuffer(this.directory.totalCompressedSize);
+    let size = 0;
+    for (const table of Object.values(this.directory.tables)) {
+      table.offset = size;
+      size += table.transformLength ?? table.length;
+    }
+    const tables = native.brotli(packed, size);
+    this.stream = new this.stream.constructor(packed.constructor.from(tables));
+    this._decompressed = true;
+  };
+}
+
+/**
+ * Parsed fonts kept between documents. Each counts as its unpacked size plus an allowance for what
+ * it remembers (glyphs, shaped words), so neither many fonts nor one huge one can fill the memory.
+ */
+const PARSED_BUDGET = 64 * 1024 * 1024;
+const PARSED_OVERHEAD = 2 * 1024 * 1024;
+const parsedFonts = new WeakMap<object, Lru<string, FontkitFont>>();
+
+function unpackedSize(font: FontkitFont, fileSize: number): number {
+  if (typeof font._decompress !== "function") return fileSize;
+  const tables = Object.values(font.directory.tables) as { length: number; transformLength?: number | null }[];
+  return tables.reduce((n, t) => n + (t.transformLength ?? t.length), fileSize);
+}
+
+/**
+ * Wraps fontkit's `create` for pdf-lib's `registerFontkit`. With `native` (on a server), a font
+ * file already parsed for an earlier document is reused. It is found by a hash of its content,
+ * never by its name, so one client's file cannot stand in for another's.
+ */
+export function adaptFontkit<T extends FontkitLike>(fontkit: T, native?: NativeFontTools | null): T {
+  let parsed: Lru<string, FontkitFont> | undefined;
+  if (native) {
+    parsed = parsedFonts.get(fontkit);
+    if (!parsed) parsedFonts.set(fontkit, (parsed = createLru(PARSED_BUDGET)));
+  }
   return {
     ...fontkit,
     create(bytes: Uint8Array, postscriptName?: string) {
+      const settings = variations.get(bytes);
+      const key = native
+        ? JSON.stringify([native.sha256(bytes), settings ?? null, postscriptName ?? null])
+        : "";
+      const known = parsed?.get(key);
+      if (known) return known;
       let font = fontkit.create(bytes, postscriptName) as FontkitFont;
       // Taken before anything reads a table: reading a WOFF2 table replaces the stream.
       const original = font.stream.buffer;
-      const settings = variations.get(bytes);
+      if (native && typeof font._decompress === "function") decompressNatively(font, native);
+      const cost = PARSED_OVERHEAD + unpackedSize(font, bytes.length);
       if (settings && isVariableFont(font)) font = instance(font, original, settings);
       if (typeof font._decompress === "function" || font._variationProcessor) reencodeSubsets(font);
+      if (typeof font.layout === "function") rememberShaping(font);
+      parsed?.set(key, font, cost);
       return font;
     },
   };

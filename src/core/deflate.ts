@@ -4,7 +4,7 @@
  * it is used instead: same bytes format, several times faster.
  */
 
-import type { PDFDocument } from "pdf-lib";
+import { typedArrayFor, type PDFDocument } from "pdf-lib";
 
 type Deflate = (bytes: Uint8Array) => Uint8Array;
 let native: Deflate | null | undefined;
@@ -26,6 +26,13 @@ export async function nativeDeflate(): Promise<Deflate | null> {
     }
   }
   return native;
+}
+
+/** Makes the streams pdf-lib compresses as it goes (images, fonts) compress with `deflate`. */
+export function useDeflateForStreams(pdfDoc: PDFDocument, deflate: Deflate): void {
+  const context = pdfDoc.context;
+  context.flateStream = (contents, dict = {}) =>
+    context.stream(deflate(typedArrayFor(contents)), { ...dict, Filter: "FlateDecode" });
 }
 
 /** Makes every not-yet-compressed content stream of the document compress with `deflate`. */

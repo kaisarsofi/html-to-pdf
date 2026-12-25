@@ -12,6 +12,15 @@
  */
 
 export { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
+export {
+  acceptLayouts,
+  pdfFileName,
+  pdfKey,
+  storePdf,
+  type StorePdfOptions,
+} from "./store-pdf.js";
+export { LAYOUT_CONTENT_TYPE } from "./core/upload.js";
+export { VERSION } from "./version.js";
 export { packLayout, unpackLayout } from "./core/pack.js";
 export {
   validateLayout,

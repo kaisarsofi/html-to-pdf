@@ -12,7 +12,7 @@ PDF can be written on your server. Pick by who starts the PDF:
 
 | Who starts it | Use | Browser on the server? | Output |
 |---|---|---|---|
-| A user, by clicking | `extractLayout()` in their browser, then `renderLayout()` on your server | No | Exactly what `generatePdf` makes |
+| A user, by clicking | `openPdf()` or `requestPdf()` in their browser, `storePdf()` or `renderLayout()` on your server | No | Exactly what `generatePdf` makes |
 | Your server (cron, webhook, email) | `pdfFromPage()` with a Playwright or Puppeteer page | Yes, for measuring only | Exactly what `generatePdf` makes |
 | A user, and you only need to store the file | `generatePdf()` in their browser, then upload the bytes to a pre-signed URL | No | The same; your server never touches it |
 
@@ -20,69 +20,88 @@ All three produce the same PDF because the writing code is the same in each.
 
 ## A user clicks: the browser measures, the server writes
 
-The user's browser has already laid the page out, so it measures and sends the layout as JSON.
+The user's browser has already laid the page out, so it measures and sends the result, the *layout*.
 Your server writes the PDF with no browser, which makes this the cheapest way to make PDFs on a
-server: a Node function and no Chromium. Writing the nine example documents (one to three pages each)
-took 4–182 ms each in Node 22 on an Apple-silicon laptop. Their layouts were 25–182 KB of JSON,
-4–38 KB gzipped, plus the bytes of any web font the page uses (Inter is ~160 KB, which the server
-can supply instead: see `fonts` below).
-
-`packLayout(layout)` gzips it in the browser (a 5000-row table: 4.4 MB of JSON, 308 KB packed),
-and `renderLayout` takes the request body's bytes as they are, packed or not:
+server: a Node function and no Chromium.
 
 ```ts
-const body = await packLayout(await extractLayout('#report'));
-await fetch('/api/pdf', { method: 'POST', body });
-// server: renderLayout(new Uint8Array(await request.arrayBuffer()))
-```
+// Browser
+import { openPdf } from '@kaisarsofi/html-to-pdf';
 
-Unpacking stops at `limits.maxLayoutBytes` (150 MB), so a small upload cannot expand without limit.
-On Node the PDF is compressed with Node's own zlib, which is several times faster.
-
-```ts
-// In the browser
-import { extractLayout } from '@kaisarsofi/html-to-pdf';
-
-const layout = await extractLayout('#invoice', {
-  page: { footer: 'Page {page} of {pages}' },
-});
-const res = await fetch('/api/invoices/1042/pdf', {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(layout),
-});
-const { url } = await res.json(); // the link to the stored PDF
+button.onclick = () => openPdf('#invoice', '/api/invoices/42/pdf');
 ```
 
 ```ts
-// On the server: Next.js route handler (app/api/invoices/[id]/pdf/route.ts)
-import { renderLayout, LayoutError } from '@kaisarsofi/html-to-pdf/server';
+// Server: a Next.js route handler; the same in any framework that gives you the body's bytes
+import { LayoutError, storePdf } from '@kaisarsofi/html-to-pdf/server';
 
 export async function POST(request: Request) {
   try {
-    const { bytes } = await renderLayout(await request.text(), {
-      // Anything the client must not decide, set here. It overrides the layout's own options.
-      config: { metadata: { author: 'Northwind Ltd' } },
+    const { stored } = await storePdf(await request.arrayBuffer(), {
+      title: 'INV-42',
+      find: (key) => bucket.linkTo(`invoices/${key}.pdf`),
+      save: (key, { bytes }) => bucket.put(`invoices/${key}.pdf`, bytes),
     });
-    const url = await uploadToBucket(bytes); // S3, R2, GCS: your own code
-    return Response.json({ url });
-  } catch (err) {
-    if (err instanceof LayoutError) return new Response(err.message, { status: 400 });
-    throw err;
+    return Response.json({ url: stored });
+  } catch (error) {
+    if (error instanceof LayoutError) return new Response('Invalid page', { status: 400 });
+    throw error;
   }
 }
 ```
 
-```ts
-// Express
-import express from 'express';
-import { renderLayout } from '@kaisarsofi/html-to-pdf/server';
+[recipes.md](./recipes.md) has this with a real bucket, and versions that email the PDF, return it
+without storing it, or run in NestJS, Fastify and Express.
 
-app.post('/pdf', express.text({ type: 'application/json', limit: '25mb' }), async (req, res) => {
-  const { bytes } = await renderLayout(req.body);
-  res.type('application/pdf').send(Buffer.from(bytes));
-});
-```
+### In the browser
+
+| Function | Gives you |
+|---|---|
+| `openPdf(element, to, config?)` | Shows the PDF in a new tab, and returns the server's answer. Call it straight from a click. |
+| `requestPdf(element, to, config?)` | The server's answer: its JSON, or `{ url }` with a `blob:` link when it answered with the PDF itself. An error status throws `PdfRequestError`, with `status` and `response`. |
+| `layoutFile(element, config?)` | The measured page as a `File`, to send whenever you like. |
+| `extractLayout` + `packLayout` | The same in two steps: the layout as JSON, then gzipped bytes. |
+
+`to` is a URL to POST to, or a function that sends the `File` your own way (a token, axios). In React,
+`usePdf()` has `open(to)` and `request(to)`.
+
+If a tab was blocked, `openPdf` still returns the link, so you can show it.
+
+### On the server
+
+| Function | Does |
+|---|---|
+| `renderLayout(body, options?)` | Writes the PDF and returns its bytes. |
+| `storePdf(body, { title, find, save, … })` | Writes and stores it once. An unchanged page returns what `find` finds. Takes `renderLayout`'s options too. |
+| `pdfKey(body, ...parts)` | The name `storePdf` gives a PDF: 64 hex characters, the same for the same page, `parts` and package version. |
+| `pdfFileName(title, fallback?)` | A file name safe in any path or header. |
+| `acceptLayouts(fastify, maxBytes?)` | Lets Fastify, or NestJS on Fastify, receive layouts. Default limit 30 MB. |
+| `LAYOUT_CONTENT_TYPE` | What layouts are sent as, for a body parser: `express.raw({ type: LAYOUT_CONTENT_TYPE, limit: '30mb' })`. |
+
+**About `storePdf`:**
+
+- The key covers the page, `title` and this package's version. If you also vary `config` or `fonts` between
+  calls (a watermark for drafts, say), put what varies in the path you store under.
+- Two clicks at the same moment can both find nothing and both save. They save the same document under the same
+  key, so let the second overwrite the first or be ignored.
+- It never deletes. An edited document gets a new key, and links to the old one keep working.
+
+### Speed and size
+
+Writing the nine example documents (one to three pages each)
+took 4–182 ms each in Node 22 on an Apple-silicon laptop. Their layouts were 25–182 KB of JSON,
+4–38 KB gzipped, plus the bytes of any web font the page uses (Inter is ~160 KB, which the server
+can supply instead: see `fonts` below). A 5000-row table is 4.4 MB of JSON and 308 KB packed.
+
+`renderLayout` takes the request body's bytes as they are, packed or not.
+Unpacking stops at `limits.maxLayoutBytes` (150 MB), so a small upload cannot expand without limit.
+On Node the PDF is compressed with Node's own zlib, which is several times faster. A font file is
+parsed once and kept (up to 64 MB of them, the longest unused dropped first), so later PDFs in the
+same font are written faster.
+
+Only the font files for scripts in the measured text, header, footer, watermark and title are sent.
+If the server adds text in another script (a Cyrillic footer on an English page, say), pass a font
+for it in `fonts`; otherwise the bundled Unicode font draws it.
 
 The layout carries everything the PDF needs. Images are fetched and sized in the browser, which
 can read them, and their bytes go inside the layout. The fonts the document actually uses go
@@ -109,7 +128,8 @@ A layout arrives from a client, so treat it like any other request body:
   await renderLayout(body, { limits: { maxPages: 50, maxImageBytes: 10_000_000 } });
   ```
 
-  Also cap the request body itself in your framework, as in the Express example.
+  Also cap the request body itself in your framework: `acceptLayouts` does it on Fastify, and
+  `express.raw`'s `limit` on Express.
 - **The content is whatever the client says.** The layout is the client's own rendering of the
   page. Anyone who can call your endpoint can make it write a PDF that says anything. If the
   document must be authoritative, such as an invoice you will rely on later, render it from your

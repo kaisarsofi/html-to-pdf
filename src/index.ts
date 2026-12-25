@@ -15,6 +15,7 @@ import { analyze } from "./core/content-flow-analyzer.js";
 import { paginate } from "./core/pagination-engine.js";
 import { renderLayoutPdf } from "./core/render.js";
 import {
+  extractLayout,
   fontsFor,
   hasStaticFace,
   measure,
@@ -22,7 +23,15 @@ import {
   unembeddableFontWarning,
   withCssPage,
 } from "./extract.js";
+import { packLayout } from "./core/pack.js";
 import { writePdf } from "./core/pdf-writer.js";
+import {
+  measureToFile,
+  openWhenReady,
+  sendLayout,
+  type SendLayout,
+  type ServerPdf,
+} from "./request-pdf.js";
 import { resolveAfterDownload } from "./download/after-download.js";
 import { isIosBrowser } from "./download/platform.js";
 import { openPreview } from "./download/preview.js";
@@ -80,6 +89,13 @@ export {
 } from "./render-layout.js";
 export { extractLayout } from "./extract.js";
 export { packLayout } from "./core/pack.js";
+export { LAYOUT_CONTENT_TYPE } from "./core/upload.js";
+export { VERSION } from "./version.js";
+export {
+  PdfRequestError,
+  type SendLayout,
+  type ServerPdf,
+} from "./request-pdf.js";
 export {
   previewPageBreaks,
   type PageBreakPreview,
@@ -250,4 +266,43 @@ export async function downloadPdf(
   else saveBlob(blob, fileName);
 
   return result;
+}
+
+/**
+ * Measures an element and returns it as a small file, ready to be the body of a request to your
+ * server, which writes the PDF from it with `renderLayout()` or `storePdf()`.
+ */
+export function layoutFile(
+  source: Element | string,
+  config: PdfConfig = {},
+): Promise<File> {
+  return measureToFile({ extractLayout, packLayout }, source, config);
+}
+
+/**
+ * Has your server write the PDF, and returns its answer:
+ *
+ *   const { url } = await requestPdf('#invoice', '/api/invoices/42/pdf');
+ *
+ * `to` is the URL to POST the measured page to, or a function that sends it your own way. A server
+ * that answers with the PDF itself instead of JSON gives a `blob:` link to it as `url`.
+ */
+export async function requestPdf<T = ServerPdf>(
+  source: Element | string,
+  to: SendLayout<T>,
+  config: PdfConfig = {},
+): Promise<T> {
+  return sendLayout(await layoutFile(source, config), to);
+}
+
+/**
+ * `requestPdf`, then shows the PDF in a new tab. Call it straight from a click, or the browser blocks
+ * the tab. The link is returned as well, to offer when a tab could not be opened.
+ */
+export function openPdf<T extends ServerPdf = ServerPdf>(
+  source: Element | string,
+  to: SendLayout<T>,
+  config: PdfConfig = {},
+): Promise<T> {
+  return openWhenReady(() => requestPdf(source, to, config));
 }

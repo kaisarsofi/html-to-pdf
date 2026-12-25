@@ -319,6 +319,80 @@ test('React: usePdf and <PdfButton> build PDFs; the button leaves itself out', a
   await page.context().close();
 });
 
+test('requestPdf posts the measured page and returns the answer; openPdf shows it in a tab', async () => {
+  const page = await openPage(browser, '/feature.html', { html: doc('<h1>Quote 42</h1>') });
+  const posts = [];
+  await page.context().route('**/api/**', async (route) => {
+    const request = route.request();
+    posts.push({ type: request.headers()['content-type'] });
+    if (request.url().endsWith('/fails')) return route.fulfill({ status: 413, body: 'too big' });
+    if (request.url().endsWith('/bytes')) return route.fulfill({ status: 200, contentType: 'application/pdf', body: '%PDF-1.7' });
+    if (request.url().endsWith('/bad-link')) return route.fulfill({ status: 200, json: { url: 'javascript:document.title="x"' } });
+    return route.fulfill({ status: 200, json: { url: '/stored.html', id: 7 } });
+  });
+  await page.context().route('**/stored.html', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: 'the pdf' }));
+  const config = { logWarnings: false };
+
+  const out = await runInPage(page, async (lib, config) => {
+    const json = await lib.requestPdf('#doc', '/api/pdf', config);
+    const bytes = await lib.requestPdf('#doc', '/api/bytes', config);
+    const failed = await lib.requestPdf('#doc', '/api/fails', config).catch((e) => ({ name: e.name, status: e.status }));
+    let sent;
+    const own = await lib.requestPdf('#doc', async (file) => { sent = new Uint8Array(await file.arrayBuffer()); return { mine: file.type }; }, config);
+    return { json, blobUrl: bytes.url, failed, own, sent };
+  }, config);
+  assert.deepEqual(out.json, { url: '/stored.html', id: 7 });
+  assert.match(out.blobUrl, /^blob:/);
+  assert.deepEqual(out.failed, { name: 'PdfRequestError', status: 413 });
+  assert.deepEqual(out.own, { mine: 'application/octet-stream' });
+  assert.ok(posts.every((p) => p.type === 'application/octet-stream'));
+  const pdf = await inspectPdf((await renderLayout(out.sent)).bytes);
+  assert.match(pdf.pages[0].text, /Quote 42/);
+
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<button id="open">Open</button><button id="bad">Bad</button><button id="fail">Fail</button>');
+    for (const [id, to] of [['open', '/api/pdf'], ['bad', '/api/bad-link'], ['fail', '/api/fails']]) {
+      document.getElementById(id).onclick = async () => {
+        const lib = await import('/dist/index.js');
+        window.outcome = await lib.openPdf('#doc', to, { logWarnings: false }).then((r) => r.url, (e) => `error: ${e.message}`);
+      };
+    }
+  });
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), page.click('#open')]);
+  await tab.waitForURL('**/stored.html');
+  assert.equal(await tab.evaluate(() => window.opener), null);
+  for (const [id, message] of [['bad', /not a web address/], ['fail', /answered 413/]]) {
+    await page.evaluate(() => { window.outcome = undefined; });
+    const [closing] = await Promise.all([page.context().waitForEvent('page'), page.click(`#${id}`)]);
+    await page.waitForFunction(() => window.outcome);
+    if (!closing.isClosed()) await closing.waitForEvent('close');
+    assert.match(await page.evaluate(() => window.outcome), message);
+  }
+  assert.notEqual(await page.title(), 'x');
+  await page.context().close();
+});
+
+test('React: /react-lazy downloads, and opens a PDF the server writes', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['scripts/build-browser-bundle.mjs', 'test/browser/.cache/react-lazy-app.js', 'test/browser/fixtures/react-lazy-app.js'], { stdio: 'ignore' });
+  const page = await openPage(browser, '/react.html', {
+    html: '<!doctype html><html><head><title>R</title></head><body><div id="root"></div><script type="module" src="/test/browser/.cache/react-lazy-app.js"></script></body></html>',
+  });
+  await page.context().route('**/api/**', (route) => (route.request().url().endsWith('/fails')
+    ? route.fulfill({ status: 500, body: '' })
+    : route.fulfill({ status: 200, json: { url: '/stored.html' } })));
+  await page.context().route('**/stored.html', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: 'the pdf' }));
+
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+  assert.equal(download.suggestedFilename(), 'lazy.pdf');
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), page.click('#open')]);
+  await tab.waitForURL('**/stored.html');
+  await page.waitForFunction(() => document.querySelector('#status').textContent === 'done|/stored.html|');
+  await page.click('#fails');
+  await page.waitForFunction(() => document.querySelector('#status').textContent === 'error|null|html-to-pdf: the server answered 500.');
+  await page.context().close();
+});
+
 test('a variable WOFF2 font (Fontsource, Google Fonts, next/font) is embedded at each weight used', async () => {
   const css = `@font-face { font-family: "InterVar"; font-weight: 100 900; font-style: normal;
       src: url(/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2) format("woff2-variations"); }
@@ -624,4 +698,40 @@ test('packLayout gzips the layout and renderLayout reads it, password-protected'
   const d = await pdfjs.getDocument({ data: new Uint8Array(result.bytes), password: 'pw', verbosity: 0 }).promise;
   const text = (await (await d.getPage(1)).getTextContent()).items.map((i) => i.str).join(' ');
   assert.match(text, /Packed and protected/);
+});
+
+test('extractLayout sends only the font files for scripts the document contains', async () => {
+  const face = (file, range) => `@font-face { font-family: "InterVar"; font-weight: 100 900; unicode-range: ${range};
+      src: url(/node_modules/@fontsource-variable/inter/files/inter-${file}-wght-normal.woff2) format("woff2"); }`;
+  const css = `${face('cyrillic', 'U+0301, U+0400-045F')} ${face('latin-ext', 'U+0100-02BA, U+20A0-20C0')} ${face('latin', 'U+0000-00FF, U+2000-206F')}
+    #doc p { font-family: "InterVar", sans-serif; font-size: 20px; }`;
+  const measure = async (text, config = {}) => {
+    const page = await openPage(browser, '/feature.html', { html: doc(`<p>${text}</p>`, { css }) });
+    const layout = await runInPage(page, (lib, c) => lib.extractLayout('#doc', { logWarnings: false, ...c }), config);
+    await page.context().close();
+    return layout;
+  };
+  const sent = (layout) => layout.fonts.map((f) => f.unicodeRange.match(/U\+0*(\w+)/i)[1]).sort();
+  assert.equal((await measure('Hello – world')).fonts.length, 1);
+  const rupees = await measure('Total ₹ 45,000');
+  assert.deepEqual(sent(rupees), ['0', '100']);
+  const { bytes, warnings } = await renderLayout(rupees, { config: { bundledFallbackFont: false } });
+  assert.deepEqual(warnings, []);
+  assert.ok((await inspectPdf(bytes)).pages[0].items.map((i) => i.str).join('').includes('₹'), 'the rupee sign is drawn');
+  assert.equal((await measure('Hello', { page: { footer: 'Привет {page}' } })).fonts.length, 2, "a footer's script counts too");
+});
+
+test('exporting the same page again draws the same text shadows and emoji', async () => {
+  const page = await openPage(browser, '/feature.html', {
+    html: doc('<p id="s">MIYA TRAVEL</p><p>Bon voyage 🌍 مرحبا</p>', { css: '#s { font-size: 40px; text-shadow: 0 4px 12px rgba(0,0,0,.6); }' }),
+  });
+  const [first, second, third] = await runInPage(page, async (lib) => {
+    const out = [];
+    for (let i = 0; i < 3; i++) out.push((await lib.extractLayout('#doc', { logWarnings: false })).images);
+    return out;
+  });
+  await page.context().close();
+  assert.ok(Object.keys(first).length >= 3, 'shadows and undrawable words travel as pictures');
+  assert.deepEqual(second, first);
+  assert.deepEqual(third, first);
 });

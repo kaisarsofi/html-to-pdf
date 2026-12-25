@@ -88,27 +88,53 @@ import { PdfButton } from '@kaisarsofi/html-to-pdf/react';
 <PdfButton target="#invoice" filename="invoice.pdf" busyLabel="Preparing…">Download PDF</PdfButton>
 ```
 
-`usePdf()` gives you a `ref`, `download()`, `generate()` and `busy` / `error` state for your own
-button. See [frameworks](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/frameworks.md#react).
+`usePdf()` gives you a `ref`, `download()`, `generate()`, `open()` (a PDF your server writes) and
+`busy` / `error` state for your own button. Import from `/react-lazy` instead to load the library
+only when someone makes a PDF: about 2 KB with the page instead of 230 KB. See [frameworks](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/frameworks.md#react).
 
 ## On a server
 
 Measure in the user's browser, write the PDF on your server: no Chromium to run or pay for.
 
 ```ts
-// browser
-const layout = await extractLayout('#invoice');
-await fetch('/api/pdf', { method: 'POST', body: JSON.stringify(layout) });
+// Browser: measures the invoice, sends it, and opens the PDF your server stored
+import { openPdf } from '@kaisarsofi/html-to-pdf';
 
-// server: Node, serverless or edge
-import { renderLayout } from '@kaisarsofi/html-to-pdf/server';
-const { bytes } = await renderLayout(await request.text()); // then store it, email it, stream it
+button.onclick = () => openPdf('#invoice', '/api/invoices/42/pdf');
 ```
 
-The layout is validated before rendering, can't make your server fetch anything, and gives the
+```ts
+// Server: Node, serverless or edge
+import { storePdf } from '@kaisarsofi/html-to-pdf/server';
+
+export async function POST(request: Request) {
+  const { stored } = await storePdf(await request.arrayBuffer(), {
+    title: 'INV-42',
+    find: (key) => bucket.linkTo(`invoices/${key}.pdf`),               // your storage
+    save: (key, { bytes }) => bucket.put(`invoices/${key}.pdf`, bytes), // returns the link
+  });
+  return Response.json({ url: stored });
+}
+```
+
+An unchanged document is written once: the next click gets the stored file. To email the PDF or stream it
+back instead, `renderLayout(body)` gives you its bytes.
+
+The page is validated before rendering, can't make your server fetch anything, and gives the
 same PDF `generatePdf` would. For PDFs your server starts on its own (a nightly report, a
 webhook), `pdfFromPage()` from `/headless` measures in a Playwright or Puppeteer page you
 provide. See [server.md](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/server.md).
+
+## What people build with it
+
+Each of these is a complete setup in [recipes](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md):
+
+- [A download button](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md#a-download-button) on an invoice, ticket or report
+- [An invoice with a permanent link](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md#an-invoice-with-a-permanent-link), written and stored by your server
+- [A quote emailed](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md#email-a-quote-with-the-pdf-attached) with the PDF attached
+- [A PDF sent on WhatsApp](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md#send-it-on-whatsapp-or-share-it) or from a phone's share menu
+- [A draft with a watermark, or a statement with a password](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md#a-draft-watermark-or-a-password)
+- [A nightly report](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md#a-nightly-report-with-no-user) with no user there
 
 ## Works where you work
 
@@ -149,6 +175,7 @@ const { bytes, pageCount, warnings, notes } = await generatePdf('#invoice');
 
 | | |
 |---|---|
+| [Recipes](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/recipes.md) | Complete setups: download, store, email, WhatsApp, reports, NestJS |
 | [Configuration](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/configuration.md) | Every option and its default |
 | [Server](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/server.md) | Writing the PDF on your server, and server-started PDFs |
 | [Frameworks](https://github.com/kaisarsofi/html-to-pdf/blob/main/docs/frameworks.md) | React, Next.js (and `next/font`), Vue, plain HTML |

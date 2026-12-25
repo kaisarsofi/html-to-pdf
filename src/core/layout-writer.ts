@@ -71,7 +71,7 @@ import {
 import type { Layout, Prim, RepeatBand } from "./layout-types.js";
 import { drawRunText } from "./text-draw.js";
 import { createHiddenText } from "./hidden-text.js";
-import { nativeDeflate, useDeflate } from "./deflate.js";
+import { nativeDeflate, useDeflate, useDeflateForStreams } from "./deflate.js";
 import { artifactEnd, artifactStart, createTagger } from "./tagging.js";
 import { encryptDocument, type EncryptOptions } from "./encrypt.js";
 
@@ -207,6 +207,8 @@ export async function writeLayoutPdf(
   const k = options.scale;
   const fs = k / PX_TO_PT; // converts the extractor's pt font sizes to the fitted scale
   const pdfDoc = await PDFDocument.create();
+  const deflate = await nativeDeflate();
+  if (deflate) useDeflateForStreams(pdfDoc, deflate);
 
   const fonts = createRegistry(pdfDoc, options);
   const textPrims = layout.prims.filter(
@@ -1157,7 +1159,6 @@ export async function writeLayoutPdf(
 
   hiddenText.finish();
   tagger?.finish(options.metadata?.language);
-  const deflate = await nativeDeflate();
   if (deflate) useDeflate(pdfDoc, deflate);
   applyMetadata(pdfDoc, options.metadata);
 

@@ -103,6 +103,24 @@ export function discoverUnembeddableFonts(doc: Document = document): string[] {
 }
 
 
+/**
+ * The faces worth sending for a document that uses these characters. A web font is often split into
+ * one file per script (`next/font` declares seven for Inter); a file for a script the document does
+ * not contain would only make the upload bigger. A family's main faces are always kept, as is a
+ * family made only of script files.
+ */
+export function facesForText(fonts: FontSource[], codePoints: Set<number>): FontSource[] {
+  const isMain = (f: FontSource) => unicodeRangeCovers(f.unicodeRange, 0x41);
+  const withMain = new Set(fonts.filter(isMain).map((f) => f.family.toLowerCase()));
+  const used = [...codePoints];
+  return fonts.filter(
+    (f) =>
+      isMain(f) ||
+      !withMain.has(f.family.toLowerCase()) ||
+      used.some((cp) => unicodeRangeCovers(f.unicodeRange, cp)),
+  );
+}
+
 /** Whether a CSS `unicode-range` descriptor includes a code point. No range means every code point. */
 export function unicodeRangeCovers(
   range: string | undefined,

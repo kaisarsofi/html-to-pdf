@@ -19,6 +19,7 @@ const BUDGETS = {
   'main (browser)': ['src/index.ts', 240],
   'server': ['src/server.ts', 210],
   'react': ['src/react.ts', 235],
+  'react-lazy': ['src/react-lazy.ts', 5],
   'injected measure script': ['src/headless/page-entry.ts', 35],
 };
 

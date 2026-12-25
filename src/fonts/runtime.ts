@@ -12,6 +12,7 @@ import {
 } from "../core/font-registry.js";
 import { loadBundledFallbackFonts } from "./bundled.js";
 import { adaptFontkit, type FontkitLike } from "./fontkit-adapter.js";
+import { nativeFontTools } from "./native.js";
 
 export type FontSetup = {
   /** Fonts to embed. Defaults to the ones the page already declares. */
@@ -37,9 +38,10 @@ export function createRegistry(
       registered = true;
       const mod = setup.fontkit ?? (await import("@pdf-lib/fontkit"));
       const fontkit = ((mod as { default?: unknown }).default ?? mod) as FontkitLike;
+      const native = await nativeFontTools();
       // Adapted so WOFF2 files and variable fonts embed correctly.
       pdfDoc.registerFontkit(
-        adaptFontkit(fontkit) as unknown as Parameters<PDFDocument["registerFontkit"]>[0],
+        adaptFontkit(fontkit, native) as unknown as Parameters<PDFDocument["registerFontkit"]>[0],
       );
     },
     ...(setup.bundledFallback === false

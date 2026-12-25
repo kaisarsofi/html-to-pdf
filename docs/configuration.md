@@ -172,7 +172,7 @@ See [iOS download troubleshooting](./troubleshooting.md#on-an-iphone-the-pdf-ope
 
 ## On a server
 
-`extractLayout(element, config)` takes the same options as `generatePdf` and returns the
-measured layout as JSON. `renderLayout(layout, options)` from `@kaisarsofi/html-to-pdf/server`
-writes it. See [server.md](./server.md) for the options it adds (`config` overrides, `fonts`,
+`openPdf`, `requestPdf`, `layoutFile` and `extractLayout` take the same options as `generatePdf`, as their
+last argument. `storePdf` and `renderLayout` from `@kaisarsofi/html-to-pdf/server` write the PDF. See
+[server.md](./server.md#what-the-server-can-override) for the options they add (`config` overrides, `fonts`,
 `limits`).

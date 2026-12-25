@@ -1,7 +1,8 @@
 # Using it with a framework
 
-The package touches the DOM, so it only runs in the browser. Every recipe below is
-the same idea: call it from an event handler, on an element that is already on screen.
+Measuring a page needs the browser, so every setup below is the same idea: call it from an event
+handler, on an element that is already on screen. For whole tasks (store, email, WhatsApp), see
+[recipes.md](./recipes.md).
 
 ## React
 
@@ -57,7 +58,40 @@ are caught into `error` (the call resolves to `null`) and `status` is `'idle'`, 
 `'done'` or `'error'`. The element must be rendered and visible when you call: a `display: none`
 element has no layout to copy.
 
-Without the `/react` entry, call `downloadPdf(ref.current, 'invoice.pdf')` from any click handler.
+### PDFs your server writes
+
+The same hook sends the measured page to your server. `open` shows the PDF in a new tab, `request` returns
+your server's answer:
+
+```tsx
+<button onClick={() => pdf.open('/api/invoices/42/pdf')} disabled={pdf.busy}>Open PDF</button>
+```
+
+See [server.md](./server.md) for the server's side.
+
+For two buttons that each show their own state, give both hooks the same ref:
+
+```tsx
+const ref = useRef<HTMLDivElement>(null);
+const saved = usePdf(config, ref);
+const opened = usePdf(config, ref);
+```
+
+### Loading it only when needed
+
+`/react` puts the library in the page's bundle, about 230 KB gzipped. `/react-lazy` has the same `usePdf` and
+`PdfButton`, adds about 2 KB, and loads the rest the first time someone makes a PDF:
+
+```tsx
+import { usePdf } from '@kaisarsofi/html-to-pdf/react-lazy';
+```
+
+The trade: the first PDF waits for that download. On an iPhone with a slow connection, that first
+`download()` may show the **Save PDF** box, because Safari only saves a file straight from a tap.
+
+### Without the hook
+
+Call `downloadPdf(ref.current, 'invoice.pdf')` from any click handler.
 
 ## Next.js
 
@@ -84,8 +118,8 @@ export default function SaveButton() {
 }
 ```
 
-If you would rather keep the library out of the initial bundle, import it inside the
-handler instead — it is roughly 1.6 MB packed, mostly the bundled fonts:
+To keep the library out of the initial bundle, use [`/react-lazy`](#loading-it-only-when-needed), or import it
+inside the handler:
 
 ```tsx
 const { downloadPdf } = await import('@kaisarsofi/html-to-pdf');
@@ -137,8 +171,8 @@ The import map is needed because the package imports `pdf-lib` by bare name. A b
 Measuring needs a real layout engine, so `generatePdf`, `downloadPdf` and `extractLayout` run in
 the browser. Calling them during SSR fails because there is no `document`.
 
-Writing the PDF can happen on your server. Measure in the browser with `extractLayout()`, send the
-JSON, and call `renderLayout()` from `@kaisarsofi/html-to-pdf/server` in a route handler. It needs
+Writing the PDF can happen on your server. Call `openPdf()` or `requestPdf()` in the browser, and `storePdf()` or
+`renderLayout()` from `@kaisarsofi/html-to-pdf/server` in a route handler. It needs
 no browser and runs in Node, serverless functions and edge runtimes. For PDFs your server
 starts itself, `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless` measures in a Playwright or
 Puppeteer page. See [server.md](./server.md).

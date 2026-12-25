@@ -13,6 +13,7 @@ import {
 import {
   discoverUnembeddableFonts,
   discoverWebFonts,
+  facesForText,
   type FontSource,
 } from "./core/font-discovery.js";
 import { IMAGE_DEFAULTS, resolveImageSources } from "./core/image-embed.js";
@@ -122,6 +123,20 @@ function familiesFor(layout: Layout, cfg: ResolvedConfig): Set<string> {
   return used;
 }
 
+/** Every character the PDF will contain: the page's text, and the header's and footer's. */
+function codePointsOf(layout: Layout, cfg: ResolvedConfig, title?: string): Set<number> {
+  const texts = layout.prims.map((p) =>
+    p.type !== "text" ? "" : p.style.smallCaps ? p.text + p.text.toUpperCase() : p.text,
+  );
+  for (const deco of [cfg.page.header, cfg.page.footer]) {
+    if (deco) texts.push(deco.left ?? "", deco.center ?? "", deco.right ?? "");
+  }
+  texts.push(cfg.page.watermark?.text ?? "", cfg.metadata.title ?? "", title ?? "");
+  const found = new Set<number>();
+  for (const text of texts) for (const ch of text) found.add(ch.codePointAt(0)!);
+  return found;
+}
+
 const primaryFamilyName = (list: string) =>
   (list.split(",")[0] ?? "")
     .trim()
@@ -220,9 +235,12 @@ export async function extractLayout(
       (p) => !(p.type === "image" && !p.bytes),
     );
 
-    // Fonts: only the faces of families the document uses.
+    // Fonts: only the faces of families, and scripts, the document uses.
     const fonts = await serializeFonts(
-      m.pageFonts.filter((f) => m.used.has(f.family.toLowerCase())),
+      facesForText(
+        m.pageFonts.filter((f) => m.used.has(f.family.toLowerCase())),
+        codePointsOf(m.layout, cfg, m.title),
+      ),
       warnings,
     );
     const fallbackFonts = await serializeFonts(cfg.fallbackFonts, warnings);

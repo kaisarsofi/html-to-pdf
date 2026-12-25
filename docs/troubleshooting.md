@@ -70,8 +70,8 @@ browser. Importing them on the server is safe, since nothing touches `document` 
 but calling them there is not. Call them from an event handler in a client component. See
 [frameworks.md](./frameworks.md).
 
-To make the PDF on your server, measure in the browser with `extractLayout()` and write it on
-the server with `renderLayout()` from `@kaisarsofi/html-to-pdf/server`. For PDFs your server
+To make the PDF on your server, call `openPdf()` or `requestPdf()` in the browser and write it on
+the server with `storePdf()` or `renderLayout()` from `@kaisarsofi/html-to-pdf/server`. For PDFs your server
 starts on its own, use `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless`. See
 [server.md](./server.md).
 
@@ -80,6 +80,18 @@ starts on its own, use `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless`. 
 `renderLayout` refuses a layout that is malformed, over a size limit, or made by a different
 version of the package. The message names the problem. Raise `limits` for large documents, and
 keep the browser and server on the same release.
+
+## The server answers 413 or 415
+
+It turned the page away before your code ran: bodies over a small limit (413) or of an unknown content
+type (415). Fastify and NestJS on Fastify: call `acceptLayouts(fastify)` once. Express:
+`express.raw({ type: LAYOUT_CONTENT_TYPE, limit: '30mb' })` on the route. Some hosts have a limit of their
+own that no setting here can raise.
+
+## The new tab does not open
+
+Browsers only open a tab straight from a click. Call `openPdf()` (or `pdf.open()`) as the first thing in
+the click handler, with nothing awaited before it. It still returns the link, to show if the tab was blocked.
 
 ## A heading or table header ended up alone at the bottom of a page
 

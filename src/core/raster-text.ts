@@ -49,6 +49,15 @@ export type RasterStyle = {
 let canvas: HTMLCanvasElement | null = null;
 
 /**
+ * One canvas for all the words of a document. Never one from another document: each export
+ * measures its own copy of the page, and a canvas whose document is gone draws no shadows.
+ */
+function canvasIn(doc: Document): HTMLCanvasElement {
+  if (canvas?.ownerDocument !== doc) canvas = doc.createElement("canvas");
+  return canvas!;
+}
+
+/**
  * Draws `text` the size of its box (CSS px), its baseline `ascent` px below the top, at `scale`
  * device pixels per CSS px. Returns PNG bytes, or null if the browser cannot.
  */
@@ -63,7 +72,7 @@ export function rasterizeWord(
   const w = Math.max(1, Math.ceil(box.w * scale));
   const h = Math.max(1, Math.ceil(box.h * scale));
   if (w * h > 16_000_000) return null;
-  canvas ||= doc.createElement("canvas");
+  const canvas = canvasIn(doc);
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d");
@@ -136,7 +145,7 @@ export function rasterizeShadows(
   const w = Math.max(1, Math.ceil(W * scale));
   const h = Math.max(1, Math.ceil(H * scale));
   if (w * h > 16_000_000) return null;
-  canvas ||= doc.createElement("canvas");
+  const canvas = canvasIn(doc);
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d");
