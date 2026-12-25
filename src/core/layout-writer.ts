@@ -851,28 +851,39 @@ export async function writeLayoutPdf(
             fillOps(ops, colors[0]!, p.alpha, true);
           }
         } else {
-          const [st, sr, sb, sl] = p.sides as [
-            (typeof p.sides)[0],
-            (typeof p.sides)[0],
-            (typeof p.sides)[0],
-            (typeof p.sides)[0],
-          ];
-          if (t > 0)
-            fillOps(
-              pathOps(b.x, b.yb + b.h - t, b.w, t, null),
-              st.color,
-              p.alpha,
+          // Each side is a trapezoid that meets its neighbours on the corner's diagonal, as in a
+          // browser. A box that is all border gives the triangles used for arrows and carets.
+          const [x0, y0, x1, y1] = [b.x, b.yb, b.x + b.w, b.yb + b.h];
+          // Round corners are cut out of longer trapezoids, which must reach past the inner curve.
+          const m = radii ? Math.max(1, Math.min(b.w / (l + r || 1), b.h / (t + bo || 1))) : 1;
+          const inner = {
+            tl: [x0 + l * m, y1 - t * m],
+            tr: [x1 - r * m, y1 - t * m],
+            br: [x1 - r * m, y0 + bo * m],
+            bl: [x0 + l * m, y0 + bo * m],
+          } as const;
+          const corners = [
+            [[x0, y1], [x1, y1], inner.tr, inner.tl],
+            [[x1, y1], [x1, y0], inner.br, inner.tr],
+            [[x1, y0], [x0, y0], inner.bl, inner.br],
+            [[x0, y0], [x0, y1], inner.tl, inner.bl],
+          ] as const;
+          if (radii) {
+            const [iw, ih] = [b.w - l - r, b.h - t - bo];
+            page.pushOperators(
+              pushGraphicsState(),
+              ...pathOps(b.x, b.yb, b.w, b.h, radii),
+              ...(iw > 0 && ih > 0 ? pathOps(b.x + l, b.yb + bo, iw, ih, insetRadii(radii, t, r, bo, l)) : []),
+              rawOp("W*"),
+              endPath(),
             );
-          if (bo > 0)
-            fillOps(pathOps(b.x, b.yb, b.w, bo, null), sb.color, p.alpha);
-          if (l > 0)
-            fillOps(pathOps(b.x, b.yb, l, b.h, null), sl.color, p.alpha);
-          if (r > 0)
-            fillOps(
-              pathOps(b.x + b.w - r, b.yb, r, b.h, null),
-              sr.color,
-              p.alpha,
-            );
+          }
+          p.sides.forEach((s, i) => {
+            if (s.w <= 0 || s.color.a <= 0) return;
+            const [first, ...rest] = corners[i]!;
+            fillOps([moveTo(first[0], first[1]), ...rest.map(([x, y]) => lineTo(x, y)), closePath()], s.color, p.alpha);
+          });
+          if (radii) page.pushOperators(popGraphicsState());
         }
       } else if (p.type === "vector") {
         // SVG user space -> page points, then each shape's own transform on top.
