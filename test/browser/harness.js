@@ -10,7 +10,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { chromium, firefox, webkit } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const ORIGIN = 'http://html-to-pdf.test';
@@ -47,7 +46,8 @@ export const ENGINE = process.env.HTML_TO_PDF_BROWSER || 'chromium';
 /** Starts the browser under test. Close it with `browser.close()`. */
 export async function launch() {
   ensureBundle();
-  const engine = { chromium, firefox, webkit }[ENGINE];
+  // Loaded only here: unit tests read PDFs with this file on Node 18, which Playwright refuses.
+  const engine = { chromium: 1, firefox: 1, webkit: 1 }[ENGINE] && (await import('playwright'))[ENGINE];
   if (!engine) throw new Error(`unknown HTML_TO_PDF_BROWSER "${ENGINE}"`);
   return engine.launch();
 }
@@ -124,6 +124,12 @@ let pdfjs;
  * bottom-left) and its link annotations, plus the document's metadata and outline.
  */
 export async function inspectPdf(bytes) {
+  // pdf.js needs this from Node 22; the package, which runs on Node 18, does not use it.
+  Promise.withResolvers ??= function () {
+    let resolve, reject;
+    const promise = new this((a, b) => ((resolve = a), (reject = b)));
+    return { promise, resolve, reject };
+  };
   pdfjs ??= await import('pdfjs-dist/legacy/build/pdf.mjs');
   const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0, isEvalSupported: false })
     .promise;
