@@ -20,6 +20,16 @@ import {
   type PDFObject,
 } from "pdf-lib";
 
+let nodeCrypto: Crypto | undefined;
+const webCrypto = (): Crypto => globalThis.crypto ?? nodeCrypto!;
+
+/** Node 18 has WebCrypto, but not as a global. */
+async function loadWebCrypto(): Promise<void> {
+  if (globalThis.crypto || nodeCrypto) return;
+  const name = "node:crypto";
+  nodeCrypto = ((await import(/* @vite-ignore */ /* webpackIgnore: true */ name).catch(() => null)) as { webcrypto?: Crypto } | null)?.webcrypto;
+}
+
 export type Permissions = {
   /** Default true. */
   print?: boolean;
@@ -42,13 +52,13 @@ export type EncryptOptions = {
 type Bytes = Uint8Array<ArrayBuffer>;
 
 const subtle = () => {
-  const c = (globalThis as { crypto?: Crypto }).crypto;
+  const c = webCrypto() as Crypto | undefined;
   if (!c?.subtle) throw new Error("html-to-pdf: password protection needs WebCrypto (crypto.subtle)");
   return c.subtle;
 };
 const random = (n: number): Bytes => {
   const b = new Uint8Array(n);
-  globalThis.crypto.getRandomValues(b);
+  webCrypto().getRandomValues(b);
   return b;
 };
 const concat = (...parts: Uint8Array[]): Bytes => {
@@ -92,6 +102,7 @@ const passwordBytes = (p: string | undefined): Bytes => new TextEncoder().encode
 
 /** Encrypts the document in place. Call last, just before `save({ useObjectStreams: false })`. */
 export async function encryptDocument(pdfDoc: PDFDocument, options: EncryptOptions): Promise<void> {
+  await loadWebCrypto();
   const ctx = pdfDoc.context;
   const fileKey = random(32);
   const user = passwordBytes(options.userPassword);
