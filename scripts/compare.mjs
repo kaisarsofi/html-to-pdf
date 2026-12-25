@@ -1,163 +1,208 @@
-// Compares this package with html2pdf.js and Chrome's own print-to-PDF (page.pdf(), what Puppeteer
-// and Gotenberg use) on the example documents, and writes docs/comparison.md.
+// Compares this package with the other ways to turn HTML into a PDF from JavaScript, on the example
+// documents, and writes docs/comparison.md.
 //
 //   npm run build && node scripts/compare.mjs
 //
 // Every number is measured here, on this machine, from the PDFs each tool produced: nothing is
 // copied from anyone's marketing. Needs the Playwright Chromium (npx playwright install chromium).
+// The table of features and the advice around it are written by hand, below.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { launch, openPage, runInPage, inspectPdf, EXAMPLES } from '../test/browser/harness.js';
+import { build } from 'esbuild';
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { nodeResolve } from './node-resolve.mjs';
+import { launch, openPage, inspectPdf, EXAMPLES } from '../test/browser/harness.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const html2pdfVersion = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/html2pdf.js/package.json'), 'utf8')).version;
+const versionOf = (name) => JSON.parse(fs.readFileSync(path.join(root, 'node_modules', name, 'package.json'), 'utf8')).version;
 const ownVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 
-const browser = await launch();
-const chromeVersion = browser.version();
+// The two that ship as modules with bare imports, bundled as an app would.
+const cache = path.join(root, 'test', 'browser', '.cache', 'compare');
+for (const [name, contents] of Object.entries({
+  snapdom: `export { snapdom } from '@zumer/snapdom'; export { pdf } from '@zumer/snapdom-pdf';`,
+  jspdf: `export { jsPDF } from 'jspdf'; import html2canvas from 'html2canvas'; window.html2canvas = html2canvas;`,
+})) {
+  fs.mkdirSync(cache, { recursive: true });
+  const entry = path.join(cache, `${name}.entry.mjs`);
+  fs.writeFileSync(entry, contents);
+  await build({ entryPoints: [entry], outfile: path.join(cache, `${name}.js`), bundle: true, plugins: [nodeResolve()], format: 'esm', platform: 'browser', logLevel: 'error' });
+}
 
-/** Words visible in the document, to check which of them a PDF carries as text. */
-const wordsOf = (page) =>
-  page.evaluate(() => [...new Set((document.querySelector('#content').innerText || '').split(/\s+/).filter((w) => /^[A-Za-z]{4,}$/.test(w)))]);
+/**
+ * Each tool, run inside the page on #content: A4, 36pt margins where it has them, a scale of 2 where
+ * it takes pictures, everything else as it comes. Returns the PDF as an ArrayBuffer or bytes.
+ */
+const TOOLS = {
+  ours: {
+    name: 'This package',
+    setup: `const { generatePdf } = await import('/dist/index.js');`,
+    run: `return (await generatePdf('#content', { logWarnings: false })).bytes;`,
+  },
+  dompdf: {
+    name: 'dompdf.js',
+    link: 'https://github.com/lmn1919/dompdf.js',
+    version: versionOf('dompdf.js'),
+    setup: `await script('/node_modules/dompdf.js/dist/dompdf.min.js'); const dompdf = window.dompdf.default ?? window.dompdf;`,
+    run: `return (await dompdf(el, { format: 'a4', pagination: true, backgroundColor: '#ffffff' })).arrayBuffer();`,
+  },
+  snapdom: {
+    name: 'SnapDOM PDF',
+    link: 'https://github.com/zumerlab/snapdom-pdf',
+    version: versionOf('@zumer/snapdom-pdf'),
+    setup: `const { snapdom, pdf } = await import('/test/browser/.cache/compare/snapdom.js');`,
+    run: `const shot = await snapdom(el, { plugins: [pdf()], embedFonts: true, dpr: 2 });
+      return (await shot.toPdf({ page: 'a4', margin: 36 })).arrayBuffer();`,
+  },
+  jspdf: {
+    name: 'jsPDF `html()`',
+    link: 'https://github.com/parallax/jsPDF',
+    version: versionOf('jspdf'),
+    setup: `const { jsPDF } = await import('/test/browser/.cache/compare/jspdf.js');`,
+    run: `const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+      await doc.html(el, { margin: 36, width: 523, windowWidth: el.scrollWidth, autoPaging: 'text' });
+      return doc.output('arraybuffer');`,
+  },
+  html2pdf: {
+    name: 'html2pdf.js',
+    link: 'https://github.com/eKoopmans/html2pdf.js',
+    version: versionOf('html2pdf.js'),
+    setup: `await script('/node_modules/html2pdf.js/dist/html2pdf.bundle.min.js');`,
+    run: `return window.html2pdf().set({ margin: 36, jsPDF: { unit: 'pt', format: 'a4' }, html2canvas: { scale: 2 } }).from(el).outputPdf('arraybuffer');`,
+  },
+  chrome: { name: 'Chrome `page.pdf()`' },
+};
 
-/** Leaves only #content in the page, so every tool converts the same thing. */
-const isolate = (page) =>
-  page.evaluate(() => {
-    const content = document.querySelector('#content');
-    document.body.replaceChildren(content);
+const inPage = (tool) => `(async () => {
+  const script = (src) => new Promise((ok, no) => {
+    const s = Object.assign(document.createElement('script'), { src, onload: ok, onerror: no });
+    document.head.append(s);
   });
+  ${tool.setup}
+  const el = document.querySelector('#content');
+  const start = performance.now();
+  const bytes = new Uint8Array(await (async () => { ${tool.run} })());
+  const ms = performance.now() - start;
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { b64: btoa(s), ms };
+})()`;
 
-async function measure(pdfBytes, words, ms) {
-  const pdf = await inspectPdf(pdfBytes);
+/** Characters drawn as letters, and those only laid invisibly over a picture of the page. */
+async function letters(bytes) {
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+  let drawn = 0;
+  let hidden = 0;
+  for (let i = 1; i <= doc.numPages; i++) {
+    const ops = await (await doc.getPage(i)).getOperatorList();
+    const saved = [];
+    let mode = 0;
+    ops.fnArray.forEach((fn, n) => {
+      const args = ops.argsArray[n];
+      if (fn === pdfjs.OPS.save) saved.push(mode);
+      else if (fn === pdfjs.OPS.restore) mode = saved.pop() ?? 0;
+      else if (fn === pdfjs.OPS.setTextRenderingMode) mode = args[0];
+      else if (fn === pdfjs.OPS.showText) {
+        const count = args[0].filter((g) => typeof g === 'object' && g && String(g.unicode).trim()).length;
+        if (mode === 3 || mode === 7) hidden += count;
+        else drawn += count;
+      }
+    });
+  }
+  return drawn + hidden ? drawn / (drawn + hidden) : 0;
+}
+
+async function measure(bytes, words, ms) {
+  const pdf = await inspectPdf(bytes);
   const text = pdf.pages.map((p) => p.text).join(' ');
-  const found = words.filter((w) => text.includes(w)).length;
   return {
     pages: pdf.pages.length,
-    kb: pdfBytes.length / 1024,
+    kb: bytes.length / 1024,
     ms,
-    text: words.length ? found / words.length : 1,
+    text: words.length ? words.filter((w) => text.includes(w)).length / words.length : 1,
+    letters: await letters(bytes),
   };
 }
 
+const out = process.argv[2]; // a folder to keep the PDFs in, to look at them
+if (out) fs.mkdirSync(out, { recursive: true });
+const browser = await launch();
+const chromeVersion = browser.version();
 const rows = [];
 for (const file of EXAMPLES) {
   const result = {};
-
-  // This package, default settings.
-  {
+  for (const [id, tool] of Object.entries(TOOLS)) {
     const page = await openPage(browser, `/examples/${file}`);
-    const words = await wordsOf(page);
-    await isolate(page);
-    const out = await runInPage(page, async (lib) => {
-      const t = performance.now();
-      const r = await lib.generatePdf('#content', { logWarnings: false });
-      return { bytes: r.bytes, ms: performance.now() - t };
+    // Only #content is left in the page, so every tool converts the same thing.
+    const words = await page.evaluate(() => {
+      const content = document.querySelector('#content');
+      const found = [...new Set((content.innerText || '').split(/\s+/).filter((w) => /^[A-Za-z]{4,}$/.test(w)))];
+      document.body.replaceChildren(content);
+      return found;
     });
-    result.ours = await measure(out.bytes, words, out.ms);
-    result.words = words;
+    let bytes;
+    let ms;
+    if (id === 'chrome') {
+      const start = performance.now();
+      bytes = await page.pdf({ format: 'A4', margin: { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' }, printBackground: true });
+      ms = performance.now() - start;
+    } else {
+      const made = await page.evaluate(inPage(tool));
+      bytes = Buffer.from(made.b64, 'base64');
+      ms = made.ms;
+    }
+    if (out) fs.writeFileSync(path.join(out, `${file.replace('.html', '')}.${id}.pdf`), bytes);
+    result[id] = await measure(bytes, words, ms);
     await page.context().close();
   }
-
-  // html2pdf.js: A4, the same 36pt margin, scale 2 for a sharp image.
-  {
-    const page = await openPage(browser, `/examples/${file}`);
-    await isolate(page);
-    await page.addScriptTag({ url: '/node_modules/html2pdf.js/dist/html2pdf.bundle.min.js' });
-    const out = await page.evaluate(async () => {
-      const t = performance.now();
-      const buf = await window
-        .html2pdf()
-        .set({ margin: 36, jsPDF: { unit: 'pt', format: 'a4' }, html2canvas: { scale: 2 } })
-        .from(document.querySelector('#content'))
-        .outputPdf('arraybuffer');
-      const bytes = new Uint8Array(buf);
-      let s = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { b64: btoa(s), ms: performance.now() - t };
-    });
-    result.html2pdf = await measure(Buffer.from(out.b64, 'base64'), result.words, out.ms);
-    await page.context().close();
-  }
-
-  // Chrome print: page.pdf(), A4, 36pt margins, backgrounds on.
-  {
-    const page = await openPage(browser, `/examples/${file}`);
-    await isolate(page);
-    const t = performance.now();
-    const bytes = await page.pdf({ format: 'A4', margin: { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' }, printBackground: true });
-    result.chrome = await measure(bytes, result.words, performance.now() - t);
-    await page.context().close();
-  }
-
   rows.push([file, result]);
-  console.log(file, JSON.stringify({ ours: result.ours, html2pdf: result.html2pdf, chrome: result.chrome }));
+  console.log(file, Object.entries(result).map(([id, r]) => `${id} ${Math.round(r.ms)}ms`).join(', '));
 }
 await browser.close();
 
 const pct = (x) => `${Math.round(x * 100)}%`;
 const kb = (x) => (x >= 1024 ? `${(x / 1024).toFixed(1)} MB` : `${Math.round(x)} KB`);
 const ms = (x) => `${Math.round(x)} ms`;
+const ids = Object.keys(TOOLS);
 const sum = (tool, key) => rows.reduce((n, [, r]) => n + r[tool][key], 0);
 const avg = (tool, key) => sum(tool, key) / rows.length;
-
+const header = (first) => [`| ${first} | ${ids.map((id) => TOOLS[id].name).join(' | ')} |`, `|---|${ids.map(() => '---').join('|')}|`];
+const line = (label, value) => `| ${label} | ${ids.map(value).join(' | ')} |`;
 const table = (title, key, fmt) => [
   `### ${title}`,
   '',
-  '| Document | This package | html2pdf.js | Chrome `page.pdf()` |',
-  '|---|---|---|---|',
-  ...rows.map(([file, r]) => `| ${file.replace('.html', '')} | ${fmt(r.ours[key])} | ${fmt(r.html2pdf[key])} | ${fmt(r.chrome[key])} |`),
+  ...header('Document'),
+  ...rows.map(([file, r]) => line(file.replace('.html', ''), (id) => fmt(r[id][key]))),
   '',
 ];
 
-const md = [
-  '# Comparison',
+const measured = [
+  `The nine [example documents](../examples/), each made by this package (${ownVersion}), by`,
+  ids.filter((id) => TOOLS[id].link).map((id) => `[${TOOLS[id].name.replace(/`/g, '')}](${TOOLS[id].link}) ${TOOLS[id].version}`).join(', '),
+  `and by Chrome's own print-to-PDF (\`page.pdf()\`, which Puppeteer, Playwright and Gotenberg use), Chromium ${chromeVersion}.`,
+  'Every tool got the same element on A4, with 36 pt margins where it has that option, and its default settings otherwise.',
   '',
-  `The example documents in [examples/](../examples/), converted by this package (${ownVersion}), by`,
-  `[html2pdf.js](https://github.com/eKoopmans/html2pdf.js) ${html2pdfVersion}, and by Chrome's own`,
-  `print-to-PDF (\`page.pdf()\`, which Puppeteer, Playwright and Gotenberg use), Chromium ${chromeVersion}.`,
-  'Every tool got the same element, A4 pages and 36pt margins.',
+  ...header(''),
+  line('Words you can select and search', (id) => pct(avg(id, 'text'))),
+  line('Text drawn as letters, not as a picture', (id) => pct(avg(id, 'letters'))),
+  line(`Size of the ${rows.length} PDFs together`, (id) => kb(sum(id, 'kb'))),
+  line('Average time for one', (id) => ms(avg(id, 'ms'))),
   '',
-  `Generated by \`node scripts/compare.mjs\` on ${new Date().toISOString().slice(0, 10)}, ${os.platform()} ${os.arch()}, Node ${process.version}.`,
-  'Run it yourself; the numbers depend on the machine.',
-  '',
-  '## Summary',
-  '',
-  '| | This package | html2pdf.js | Chrome `page.pdf()` |',
-  '|---|---|---|---|',
-  `| Words in the PDF as real, selectable text | ${pct(avg('ours', 'text'))} | ${pct(avg('html2pdf', 'text'))} | ${pct(avg('chrome', 'text'))} |`,
-  `| Total size of the ${rows.length} PDFs | ${kb(sum('ours', 'kb'))} | ${kb(sum('html2pdf', 'kb'))} | ${kb(sum('chrome', 'kb'))} |`,
-  `| Average time per PDF | ${ms(avg('ours', 'ms'))} | ${ms(avg('html2pdf', 'ms'))} | ${ms(avg('chrome', 'ms'))} |`,
-  '| Runs in the user\'s browser | Yes | Yes | No: needs a headless browser on a server |',
-  '| Layout | The desktop layout as on screen | As on screen, as one image | Re-laid out with the print stylesheet |',
-  '| Page breaks | Between lines, rows and cards | Every page height, through whatever is there | Chrome\'s print engine |',
-  '',
-  'Times for this package and html2pdf.js are measured inside the page. Chrome\'s is the `page.pdf()`',
-  'call, without starting the browser or loading the page.',
-  '',
-  '## Per document',
-  '',
-  ...table('Words as selectable text', 'text', pct),
-  ...table('Pages', 'pages', String),
-  ...table('File size', 'kb', kb),
-  ...table('Time', 'ms', ms),
-  '## Reading the numbers',
-  '',
-  '- **Selectable text.** html2pdf.js draws the page into a canvas and puts that picture in the PDF,',
-  '  so no word can be selected, searched, copied or read by a screen reader, and the files are large.',
-  '  This package and Chrome both write real text.',
-  '- **Pages are not a score.** This package fits the desktop layout (900 to 1200 CSS px wide) to the',
-  '  page width, so its text comes out smaller than Chrome\'s, which re-lays the page out for print at',
-  '  the paper\'s own width. That is why it uses fewer pages. Which one is right depends on whether',
-  '  you want the screen layout (this package) or a print layout (Chrome).',
-  '- **Speed.** Chrome\'s `page.pdf()` is faster once the browser and page are loaded. Starting a',
-  '  headless browser takes seconds and hundreds of MB, so the comparison that matters depends on where',
-  '  the PDF is made: in the user\'s browser, this package costs you nothing; on a server, writing a',
-  '  measured layout needs no browser at all (see [server.md](./server.md)).',
-  '- **File size.** Both vector tools embed only the glyphs used. Chrome\'s files are smaller on long',
-  '  plain text; this package\'s are smaller where there are backgrounds, borders and tables.',
-  '',
+  `Measured on ${new Date().toISOString().slice(0, 10)}, ${os.platform()} ${os.arch()}, Node ${process.version}, one run each. Times are inside`,
+  'the page; Chrome\'s is the `page.pdf()` call alone, without starting a browser or loading the page.',
+  'Run it yourself with `npm run compare`: the numbers depend on the machine.',
 ];
-fs.writeFileSync(path.join(root, 'docs', 'comparison.md'), md.join('\n'));
+
+const doc = fs.readFileSync(path.join(root, 'scripts', 'comparison.template.md'), 'utf8')
+  .replace('<!-- measured -->', () => measured.join('\n'))
+  .replace('<!-- per document -->', () => [
+    ...table('Words you can select', 'text', pct),
+    ...table('Text drawn as letters', 'letters', pct),
+    ...table('Pages', 'pages', String),
+    ...table('File size', 'kb', kb),
+    ...table('Time', 'ms', ms),
+  ].join('\n').trimEnd());
+fs.writeFileSync(path.join(root, 'docs', 'comparison.md'), doc);
 console.log('wrote docs/comparison.md');
