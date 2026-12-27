@@ -319,3 +319,43 @@ export function parseSvgPath(d: string): PathSegment[] {
   }
   return segments;
 }
+
+/**
+ * Path data for an SVG shape element (`path`, `rect`, `circle`, `ellipse`, `line`, `polyline`,
+ * `polygon`), or null for an empty shape or another element. `attr` reads an attribute, `num` one
+ * that is a length.
+ */
+export function shapeToPath(tag: string, attr: (name: string) => string | null, num: (name: string) => number): string | null {
+  const oval = (cx: number, cy: number, rx: number, ry: number) =>
+    rx > 0 && ry > 0 ? `M${cx - rx} ${cy}a${rx} ${ry} 0 1 0 ${2 * rx} 0a${rx} ${ry} 0 1 0 ${-2 * rx} 0z` : null;
+  switch (tag) {
+    case "path":
+      return attr("d");
+    case "circle":
+      return oval(num("cx"), num("cy"), num("r"), num("r"));
+    case "ellipse":
+      return oval(num("cx"), num("cy"), num("rx"), num("ry"));
+    case "rect": {
+      const x = num("x"), y = num("y"), w = num("width"), h = num("height");
+      if (w <= 0 || h <= 0) return null;
+      let rx = attr("rx") !== null ? num("rx") : num("ry");
+      let ry = attr("ry") !== null ? num("ry") : rx;
+      rx = Math.min(rx, w / 2);
+      ry = Math.min(ry, h / 2);
+      if (!rx || !ry) return `M${x} ${y}h${w}v${h}h${-w}z`;
+      return `M${x + rx} ${y}h${w - 2 * rx}a${rx} ${ry} 0 0 1 ${rx} ${ry}v${h - 2 * ry}a${rx} ${ry} 0 0 1 ${-rx} ${ry}h${-(w - 2 * rx)}a${rx} ${ry} 0 0 1 ${-rx} ${-ry}v${-(h - 2 * ry)}a${rx} ${ry} 0 0 1 ${rx} ${-ry}z`;
+    }
+    case "line":
+      return `M${num("x1")} ${num("y1")}L${num("x2")} ${num("y2")}`;
+    case "polyline":
+    case "polygon": {
+      const pts = (attr("points") ?? "").trim().split(/[\s,]+/).map(Number);
+      if (pts.length < 4 || pts.some((n) => !Number.isFinite(n))) return null;
+      let d = `M${pts[0]} ${pts[1]}`;
+      for (let i = 2; i + 1 < pts.length; i += 2) d += `L${pts[i]} ${pts[i + 1]}`;
+      return tag === "polygon" ? `${d}z` : d;
+    }
+    default:
+      return null;
+  }
+}

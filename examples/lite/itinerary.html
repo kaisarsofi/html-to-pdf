@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{title}}</title>
+<style>
+  @page { size: A4; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: Inter, sans-serif; font-size: 13px; line-height: 1.55; color: #1f2937; margin: 0; }
+  .cover { background: #0f766e; color: #fff; border-radius: 12px; padding: 28px; }
+  .cover h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .facts span { border: 1px solid #5eead4; border-radius: 14px; padding: 3px 12px; font-size: 12px; }
+  .day { display: flex; gap: 16px; margin-top: 18px; break-inside: avoid; }
+  .no { width: 54px; height: 54px; flex-shrink: 0; border-radius: 27px; background: #ccfbf1; color: #0f766e; text-align: center; padding-top: 8px; font-size: 10px; line-height: 1.3; }
+  .no b { display: block; font-size: 18px; }
+  .day img { width: 120px; border-radius: 8px; margin-left: auto; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  p { margin: 0 0 8px; }
+  ul { margin: 0; padding-left: 18px; }
+  .stay { color: #0f766e; font-weight: 600; }
+  .price { margin-top: 24px; width: 100%; border-collapse: collapse; }
+  .price td, .price th { border: 1px solid #d1d5db; padding: 8px 10px; text-align: left; }
+  .price td:last-child, .price th:last-child { text-align: right; }
+</style>
+</head>
+<body>
+  <div class="cover"><h1>{{title}}</h1><div>Prepared for {{guest}}</div>
+    <div class="facts">{{#each facts}}<span>{{this}}</span>{{/each}}</div></div>
+  {{#each days}}
+  <div class="day">
+    <div class="no">DAY<b>{{@number}}</b></div>
+    <div><h2>{{title}}</h2><p>{{text}}</p><ul>{{#each plan}}<li>{{this}}</li>{{/each}}</ul>{{#if stay}}<p class="stay">Stay: {{stay}}</p>{{/if}}</div>
+    {{#if photo}}<img src="{{photo}}" alt="{{title}}">{{/if}}
+  </div>
+  {{/each}}
+  <table class="price">
+    <tr><th>Per person</th><th>Price</th></tr>
+    {{#each prices}}<tr><td>{{for}}</td><td>{{price}}</td></tr>{{/each}}
+  </table>
+</body>
+</html>

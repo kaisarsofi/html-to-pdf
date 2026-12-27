@@ -1,10 +1,37 @@
 # Troubleshooting
 
+[Docs](./README.md) › Troubleshooting
+
 ## The text is not in my font
 
-The page's font is almost certainly **WOFF2 or variable**, which cannot be embedded.
-`warnings` will say so. If the font is Inter, the bundled static Inter is used automatically.
-Otherwise pass static files — see [fonts.md](./fonts.md).
+The PDF embeds the fonts the page declares with `@font-face` (TTF, OTF, WOFF, WOFF2, variable
+or not). If text still comes out in Helvetica, the rule could not be read: it is in a
+stylesheet on another origin (Google Fonts) loaded without `crossorigin`. Add
+`crossorigin="anonymous"` to the `<link>`, or pass the font in `fonts`. See
+[fonts.md](./fonts.md).
+
+**On this page:** [The text is not in my font](#the-text-is-not-in-my-font) ·
+[Some words are pictures](#some-words-are-pictures) ·
+[Some images are missing](#some-images-are-missing) ·
+[The PDF does not look like my screen](#the-pdf-does-not-look-like-my-screen) ·
+[An iframe or a WebGL canvas is blank](#an-iframe-or-a-webgl-canvas-is-blank) ·
+["The element has no size"](#the-element-has-no-size) ·
+[I want one long page instead of A4 pages](#i-want-one-long-page-instead-of-a4-pages) ·
+[A very long continuous PDF scrolls jerkily](#a-very-long-continuous-pdf-scrolls-jerkily) ·
+[It fails during server-side rendering](#it-fails-during-server-side-rendering) ·
+[The server says "invalid layout"](#the-server-says-invalid-layout) ·
+[The stored PDF is an old one](#the-stored-pdf-is-an-old-one) ·
+[The server answers 413 or 415](#the-server-answers-413-or-415) ·
+[The new tab does not open](#the-new-tab-does-not-open) ·
+[A heading or table header ended up alone at the bottom of a page](#a-heading-or-table-header-ended-up-alone-at-the-bottom-of-a-page) ·
+[Buttons and toolbars appear in the PDF](#buttons-and-toolbars-appear-in-the-pdf) ·
+[On an iPhone the PDF opens in a preview instead of downloading](#on-an-iphone-the-pdf-opens-in-a-preview-instead-of-downloading)
+
+## Some words are pictures
+
+Words in a script no embedded font has (Arabic, Chinese, emoji, …) are drawn by the browser
+as pictures with invisible text over them, so they still copy and search. For real text, pass
+a font with those characters in `fallbackFonts`.
 
 ## Some images are missing
 
@@ -22,14 +49,26 @@ Check these in order:
    it, or `render: false` to copy the element exactly as it is on screen.
 3. **Approximated CSS.** `result.notes` lists anything that could not be drawn exactly:
    inset shadows, `clip-path: url()` / `path()`, shapes using `calc()` / `var()`,
-   `backdrop-filter`, `::before` / `::after` content. Radial and conic gradients are
-   approximated.
+   `backdrop-filter`. Radial and conic gradients are approximated. With `render: false`,
+   `::before` / `::after` content is not drawn (it is in the default desktop render).
+
+## An iframe or a WebGL canvas is blank
+
+An `<iframe>` showing another site (a YouTube or map embed) cannot be read by any script on
+your page, so it cannot be copied; `notes` says so. Put the content in the page, or use a
+same-origin frame, which prints in full.
+
+A WebGL canvas (three.js, deck.gl, a map) keeps its pixels only while it is being drawn. One
+that redraws every frame is copied automatically. One that draws once and stops reads as blank:
+create its context with `preserveDrawingBuffer: true` (in three.js,
+`new WebGLRenderer({ preserveDrawingBuffer: true })`).
 
 ## "The element has no size"
 
-The element must be rendered and visible when you call. A `display: none` element, an
-unmounted component, or a `ref` read before paint has no layout to copy. Call it from an
-event handler, not during render.
+The element must be in the document when you call: an unmounted component, or a `ref` read
+before it mounts, has no layout to copy. Call it from an event handler, not during render. A
+template hidden with `display: none` is fine in the default desktop render (it is shown in the
+copy); with `render: false` it has no layout and fails.
 
 ## I want one long page instead of A4 pages
 
@@ -45,9 +84,46 @@ document past the PDF page-size limit (about 19,200 CSS px) falls back automatic
 
 ## It fails during server-side rendering
 
-The package needs a real browser. Importing it on the server is safe — nothing touches
-`document` at import time — but calling it is not. Call it from an event handler in a
-client component. See [frameworks.md](./frameworks.md).
+`generatePdf`, `downloadPdf` and `extractLayout` measure a real layout, so they need a
+browser. Importing them on the server is safe, since nothing touches `document` at import time,
+but calling them there is not. Call them from an event handler in a client component. See
+[frameworks.md](./frameworks.md).
+
+To make the PDF on your server, call `openPdf()` or `requestPdf()` in the browser and write it on
+the server with `storePdf()` or `renderLayout()` from `@kaisarsofi/html-to-pdf/server`. For PDFs your server
+starts on its own, use `pdfFromPage()` from `@kaisarsofi/html-to-pdf/headless`. See
+[server.md](./server.md).
+
+## The server says "invalid layout"
+
+`renderLayout` refuses a layout that is malformed, over a size limit, or made by a different
+version of the package. The message names the problem, and for a size limit the option that raises it:
+see [limits.md](./limits.md). "The upload is incomplete or damaged" means the body was cut off on its way,
+often by a proxy. Keep the browser and server on the same release.
+
+## The stored PDF is an old one
+
+`storePdf` and the handlers' `find` look a PDF up by the page, the options and this package's version. After a
+change to the package itself without a new version, the stored file is still found. See
+[server.md](./server.md#the-ready-made-endpoint).
+
+## The server answers 413 or 415
+
+It turned the page away before your code ran: bodies over a small limit (413) or of an unknown content
+type (415). Fastify and NestJS on Fastify: call `acceptLayouts(fastify)` once. Express:
+`express.raw({ type: LAYOUT_CONTENT_TYPE, limit: '30mb' })` on the route. Some hosts have a limit of their
+own that no setting here can raise.
+
+## The new tab does not open
+
+Browsers only open a tab straight from a click. Call `openPdf()` (or `pdf.open()`) as the first thing in
+the click handler, with nothing awaited before it. It still returns the link, to show if the tab was blocked.
+
+## A heading or table header ended up alone at the bottom of a page
+
+That no longer happens by default: headings, `<thead>` and anything with `break-after: avoid` move
+to the next page with the line that follows them. If a document relies on the old behaviour,
+set `page.keepHeadingsWithNext: false`.
 
 ## Buttons and toolbars appear in the PDF
 

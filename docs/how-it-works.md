@@ -1,5 +1,7 @@
 # How it works
 
+[Docs](./README.md) › How it works
+
 Most browser HTML-to-PDF tools take one of two routes, and both have a characteristic
 failure:
 
@@ -29,18 +31,34 @@ This package measures first and draws second, in the page you are already on.
 3. **Break.** Break positions are chosen from the measured geometry — a page ends at a
    position no line, row, image or card straddles. Nothing is cut, and a page is only closed
    when the next piece genuinely does not fit, so there is no unexplained blank space either.
-   This is the default. `page.mode: 'continuous'` skips the step entirely and makes one page
-   exactly as tall as the document.
+   CSS `break-before` / `break-after: page` force a break; a heading stays with the line after
+   it; a paragraph keeps at least two lines on each side of a break (orphans and widows); a
+   table that continues onto a new page gets its `<thead>` repeated at the top, with room
+   reserved for it. The page size and margins come from the config, or else from the
+   stylesheet's `@page` rule. `previewPageBreaks()` runs this step on the live page and draws
+   the result. This is the default. `page.mode: 'continuous'` skips the step entirely and
+   makes one page exactly as tall as the document.
 
 4. **Write.** Primitives are drawn into a real PDF with `pdf-lib`: vector shapes, embedded
-   font subsets, embedded images and link annotations. Text stays selectable, searchable and
-   crisp at any zoom, because it is text — not pixels.
+   font subsets, embedded images, link annotations (to the web, or to a page of the document),
+   headers and footers, a bookmark outline from the headings, and the document's properties.
+   Text stays selectable, searchable and crisp at any zoom, because it is text — not pixels.
 
-## Why there is no Node version
+## Running it on a server
 
-Steps 1 and 2 need a real layout engine to ask "where did this actually end up?". That is
-the whole premise: measure what the browser did rather than reimplement CSS. A Node build
-would have to reimplement it, which is the thing this avoids.
+Steps 1 and 2 need a real layout engine to answer "where did this actually end up?". That is the
+whole premise: measure what the browser did rather than reimplement CSS. So measuring always
+happens in a browser.
+
+Steps 3 and 4 need nothing but the measurements. `extractLayout()` stops after step 2 and returns
+the measurements as JSON, with the images and fonts they need inside. The JSON is compact: each
+text style is sent once and words refer to it by number, repeated borders, corners and colours
+are shared the same way, and coordinates are rounded to a thousandth of a pixel. `renderLayout()` runs steps
+3 and 4 on that JSON in any JavaScript runtime. `generatePdf` is the two run back to back, so a
+PDF written on a server is the same PDF the browser would have written.
+
+When no user's browser is involved, `pdfFromPage()` runs steps 1 and 2 in a headless page you
+provide and steps 3 and 4 in Node. See [server.md](./server.md).
 
 ## Fallbacks, never failures
 

@@ -367,3 +367,35 @@ test("writer: the shadow of an opaque element is a ring (even-odd fill), not a c
   assert.match(ops, /^f\*$/m);
   assert.doesNotMatch(ops, /W\*/);
 });
+
+const borderPage = async (sides, box, r = null) => {
+  const layout = {
+    width: 200, height: 200, notes: [], avoid: [], paragraphs: [], breaks: [], repeats: [], headings: [], anchors: {},
+    prims: [{ type: "border", ...box, radii: r, alpha: 1, sides }],
+  };
+  const { bytes } = await writeLayoutPdf(layout, {
+    pageWidthPt: 150, pageHeightPt: 150, marginTopPt: 0, marginBottomPt: 0, marginLeftPt: 0, cuts: [0, 200], scale: 0.75, bundledFallback: false,
+  });
+  return pageOperators(bytes);
+};
+const side = (w, color) => ({ w, kind: "solid", color });
+
+test("writer: a box that is all border is a triangle, as CSS arrows are drawn", async () => {
+  const none = { r: 0, g: 0, b: 0, a: 0 };
+  const green = { r: 0, g: 0.5, b: 0, a: 1 };
+  // width: 0; border-left and -right 40px transparent; border-bottom 80px green
+  const ops = await borderPage([side(0, none), side(40, none), side(80, green), side(40, none)], { x: 0, y: 0, w: 80, h: 80 });
+  const points = [...ops.matchAll(/([\d.-]+) ([\d.-]+) [ml]\b/g)].map((m) => [Math.round(m[1]), Math.round(m[2])]);
+  // After the page outline: its base along the bottom (y 90 in a 150pt page), both upper corners at the tip.
+  assert.deepEqual(points.slice(-4), [[60, 90], [0, 90], [30, 150], [30, 150]]);
+});
+
+test("writer: a border with one coloured side follows round corners", async () => {
+  const grey = { r: 0.9, g: 0.9, b: 0.9, a: 1 };
+  const blue = { r: 0.3, g: 0.3, b: 0.9, a: 1 };
+  const sides = [side(1, grey), side(1, grey), side(1, grey), side(4, blue)];
+  const round = await borderPage(sides, { x: 10, y: 10, w: 100, h: 60 }, radii(10));
+  assert.match(round, /W\*\s+n/);
+  assert.match(round, / c\b/);
+  assert.doesNotMatch(await borderPage(sides, { x: 10, y: 10, w: 100, h: 60 }), /W\*/);
+});

@@ -1,0 +1,13 @@
+{
+  "number": "INV-2042", "date": "3 March 2026", "dueDate": "17 March 2026", "paid": false,
+  "seller": { "name": "Northwind Studio", "address": "12 Harbour Street, Bristol BS1 4RN" },
+  "customer": { "name": "Fabrikam & Sons Ltd", "address": "48 Mill Lane, Leeds LS1 3AB", "email": "accounts@example.com" },
+  "payment": { "bank": "Example Bank", "account": "12-34-56 00012345" },
+  "items": [
+    { "name": "Brand identity", "detail": "Logo, colour palette and type system, delivered as SVG and PDF with a usage guide covering print and screen", "qty": 1, "rate": "£2,400.00", "amount": "£2,400.00" },
+    { "name": "Website design", "detail": "Eight page templates", "qty": 8, "rate": "£320.00", "amount": "£2,560.00" },
+    { "name": "Front-end build", "qty": 24, "rate": "£85.00", "amount": "£2,040.00" },
+    { "name": "Hosting, one year", "qty": 1, "rate": "£180.00", "amount": "£180.00" }
+  ],
+  "subtotal": "£7,180.00", "taxRate": "20%", "tax": "£1,436.00", "total": "£8,616.00"
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Five days in the lakes", "guest": "Asha and Tom",
+  "facts": ["12 to 16 June 2026", "2 guests", "4 nights", "Breakfast included"],
+  "days": [
+    { "title": "Arrival and boat ride", "photo": "photos/lake.jpg", "text": "Your driver meets you at the station and takes you to the lakeside. After lunch, a slow boat ride across to the islands as the light softens.", "plan": ["14:00 Station pick-up", "16:30 Boat from the main jetty", "19:30 Dinner at the lodge"], "stay": "Lakeside Lodge" },
+    { "title": "The high meadow", "text": "An easy walk up through pine woods to the meadow, with a packed lunch and time to do nothing at all.", "plan": ["08:30 Breakfast", "10:00 Walk, about 9 km", "17:00 Tea on the terrace"], "stay": "Lakeside Lodge" },
+    { "title": "Old town and markets", "photo": "photos/lake.jpg", "text": "A morning with a local guide in the old town: workshops, spice sellers and a carpenter who still builds boats by hand. The afternoon is free.", "plan": ["09:00 Guided walk", "13:00 Lunch at the river café"], "stay": "Garden House" },
+    { "title": "Valley drive", "text": "Along the river to the head of the valley and its waterfalls. Bring a warm layer; it is cooler up here.", "plan": ["08:00 Departure", "12:30 Picnic by the falls", "18:00 Return"], "stay": "Garden House" },
+    { "title": "Departure", "text": "A late breakfast, a last look at the water, and your transfer to the station.", "plan": ["11:00 Check-out", "12:00 Transfer"] }
+  ],
+  "prices": [ { "for": "Two sharing", "price": "₹ 48,500" }, { "for": "Single room supplement", "price": "₹ 14,000" } ]
+}

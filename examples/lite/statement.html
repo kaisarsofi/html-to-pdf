@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Statement {{period}}</title>
+<style>
+  @page { size: A4; margin: 14mm; }
+  body { font-family: Helvetica, Arial, sans-serif; font-size: 12px; color: #111827; margin: 0; }
+  header { display: flex; align-items: center; margin-bottom: 18px; }
+  header h1 { font-size: 20px; margin: 0; }
+  header p { margin: 0 0 0 auto; text-align: right; color: #6b7280; }
+  .summary { width: 100%; margin-bottom: 20px; border-collapse: separate; border-spacing: 8px 0; }
+  .summary td { background: #eff6ff; border-radius: 6px; padding: 10px 12px; width: 25%; }
+  .summary b { display: block; font-size: 15px; }
+  .rows { width: 100%; border-collapse: collapse; }
+  .rows thead { background: #1e3a8a; color: #fff; }
+  .rows th, .rows td { padding: 6px 8px; text-align: left; }
+  .rows tbody tr:nth-child(even) { background: #f3f4f6; }
+  .rows tfoot td { border-top: 2px solid #1e3a8a; font-weight: bold; }
+  .rows .r { text-align: right; }
+  .neg { color: #b91c1c; }
+</style>
+</head>
+<body>
+  <header><h1>Account statement</h1><p>{{account}}<br>{{period}}</p></header>
+  <table class="summary"><tr>
+    <td>Opening<b>{{opening}}</b></td><td>Paid in<b>{{in}}</b></td><td>Paid out<b>{{out}}</b></td><td>Closing<b>{{closing}}</b></td>
+  </tr></table>
+  <table class="rows">
+    <thead><tr><th>Date</th><th>Details</th><th class="r">Amount</th><th class="r">Balance</th></tr></thead>
+    <tbody>{{#each rows}}<tr><td>{{date}}</td><td>{{details}}</td><td class="r{{#if out}} neg{{/if}}">{{amount}}</td><td class="r">{{balance}}</td></tr>{{/each}}</tbody>
+    <tfoot><tr><td colspan="3">Closing balance</td><td class="r">{{closing}}</td></tr></tfoot>
+  </table>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # Images
 
+[Docs](./README.md) › Images
+
 Images are embedded at `images.pixelRatio` (default 2) device pixels per drawn CSS pixel, so
 they stay sharp on retina screens and when zoomed. An image that is already close to the
 size it is drawn at is embedded untouched; only one more than `images.recompressAbove`
