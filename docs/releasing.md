@@ -14,4 +14,9 @@
 7. Create a GitHub release named `v<version>`, with that version's part of the changelog as its text. The
    workflow checks that the tag matches `package.json`, tests, and publishes to npm. It needs the `NPM_TOKEN`
    secret; without it, run `npm publish --access public` from a clean checkout of `main`.
+
+**A beta first:** set the version to `x.y.z-beta.0` (raise the last number for each new beta) and publish
+with `npm publish --tag beta`, so `npm install` keeps giving the stable version. Try it in a real app with
+`npm install @kaisarsofi/html-to-pdf@beta`, then release `x.y.z` with the steps above.
+
 8. Point the version's link at the end of `CHANGELOG.md` to its npm page.
