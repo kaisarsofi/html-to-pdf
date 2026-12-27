@@ -71,6 +71,12 @@ printed document. Code written for 0.4.2 keeps working; what looks different is 
   [migrating](./docs/migrating.md), and a [comparison](./docs/comparison.md) with five other tools, measured by
   `npm run compare`.
 
+### Fixed since 0.5.0-beta.0
+
+- **Lite:** an unclosed `{{` followed by a long run of spaces, or many `{{`, no longer hangs the template. Deeply
+  nested blocks or `@media`, data that cannot be turned into text, and HTML that is not a string no longer end in a
+  bare `RangeError` or `TypeError`.
+
 ### Security
 
 - A crafted PNG could hang the process writing the PDF, or use far more memory and time than the image

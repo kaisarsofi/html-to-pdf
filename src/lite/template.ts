@@ -12,8 +12,17 @@
 
 type Scope = { value: unknown; parent: Scope | null; index?: number };
 
+/** `v` as text; nothing for an object that cannot be one (no prototype, or `{ "toString": 1 }` from JSON). */
+const text = (v: unknown) => {
+  try {
+    return String(v ?? "");
+  } catch {
+    return "";
+  }
+};
+
 const escape = (v: unknown) =>
-  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  text(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 const own = (o: unknown, k: string) => o !== null && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
 
@@ -46,7 +55,11 @@ type Node =
   | { kind: "value"; path: string; raw: boolean }
   | { kind: "block"; name: "each" | "if" | "unless"; path: string; body: Node[]; otherwise: Node[] };
 
-const TAG = /\{\{\{\s*([^}]+?)\s*\}\}\}|\{\{\s*([#/]?)(?:(each|if|unless|else)\b)?\s*([^}]*?)\s*\}\}/g;
+// One quantifier in each, and no brace inside: overlapping `\s*` here once took a minute over 1,000 spaces.
+const TAG = /\{\{\{([^{}]*)\}\}\}|\{\{([^{}]*)\}\}/g;
+const SIGIL = /^([#/]?)(?:(each|if|unless|else)\b)?/;
+/** Blocks inside blocks: more would overflow the stack when filled. */
+const MAX_DEPTH = 500;
 
 function parse(template: string): Node[] {
   const root: Node[] = [];
@@ -60,12 +73,15 @@ function parse(template: string): Node[] {
     if (m.index! > last) out().push({ kind: "text", text: template.slice(last, m.index) });
     last = m.index! + m[0].length;
     if (m[1] !== undefined) {
-      out().push({ kind: "value", path: m[1], raw: true });
+      out().push({ kind: "value", path: m[1].trim(), raw: true });
       continue;
     }
-    const [, , sigil, keyword, rest] = m;
+    const inner = m[2]!.trim();
+    const [head, sigil, keyword] = SIGIL.exec(inner)!;
+    const rest = inner.slice(head.length).trim();
     if (sigil === "#" && keyword && keyword !== "else") {
-      const node: Extract<Node, { kind: "block" }> = { kind: "block", name: keyword as "each" | "if" | "unless", path: rest!, body: [], otherwise: [] };
+      const node: Extract<Node, { kind: "block" }> = { kind: "block", name: keyword as "each" | "if" | "unless", path: rest, body: [], otherwise: [] };
+      if (stack.length >= MAX_DEPTH) throw new Error(`html-to-pdf: template nests blocks more than ${MAX_DEPTH} deep`);
       out().push(node);
       stack.push({ node, inElse: false });
     } else if (sigil === "/" && keyword) {
@@ -76,7 +92,7 @@ function parse(template: string): Node[] {
       if (!top) throw new Error("html-to-pdf: template has {{else}} outside {{#if}} or {{#each}}");
       top.inElse = true;
     } else {
-      out().push({ kind: "value", path: keyword ? `${keyword} ${rest}`.trim() : rest!, raw: false });
+      out().push({ kind: "value", path: keyword ? `${keyword} ${rest}`.trim() : rest, raw: false });
     }
   }
   if (stack.length) throw new Error(`html-to-pdf: template's {{#${stack[stack.length - 1]!.node.name}}} is never closed`);
@@ -90,7 +106,7 @@ function render(nodes: Node[], scope: Scope): string {
     if (n.kind === "text") out += n.text;
     else if (n.kind === "value") {
       const v = lookup(n.path, scope);
-      out += n.raw ? String(v ?? "") : escape(v);
+      out += n.raw ? text(v) : escape(v);
     } else {
       const v = lookup(n.path, scope);
       if (n.name === "each") {

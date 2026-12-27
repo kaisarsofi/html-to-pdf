@@ -340,7 +340,9 @@ function parseSelector(text: string): Selector | null {
 export function parseStyleSheet(css: string): StyleSheet {
   const sheet: StyleSheet = { rules: [], page: null, fontFaces: [] };
   let order = 0;
-  const walk = (text: string) => {
+  const walk = (text: string, depth = 0) => {
+    // No real style sheet nests this far; further would overflow the stack.
+    if (depth > 100) return;
     let i = 0;
     while (i < text.length) {
       const open = text.indexOf("{", i);
@@ -358,9 +360,9 @@ export function parseStyleSheet(css: string): StyleSheet {
       if (prelude.startsWith("@")) {
         const at = prelude.toLowerCase();
         if (at.startsWith("@media")) {
-          if (/\bprint\b|\ball\b/.test(at) && !/\bnot\b|\bscreen\b/.test(at)) walk(body);
+          if (/\bprint\b|\ball\b/.test(at) && !/\bnot\b|\bscreen\b/.test(at)) walk(body, depth + 1);
         } else if (at.startsWith("@layer")) {
-          walk(body);
+          walk(body, depth + 1);
         } else if (at === "@page") {
           // Not `@page :first` and the like: every page has the same margins here.
           sheet.page = parseDeclarations(body, sheet.page ?? new Map());

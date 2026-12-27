@@ -238,3 +238,18 @@ test('a dashed line on one side is dashed', async () => {
   const drawn = doc.context.enumerateIndirectObjects().flatMap(([, o]) => (o instanceof PDFRawStream ? [Buffer.from(decodePDFRawStream(o).decode()).toString('latin1')] : []));
   assert.match(drawn.join(), /\[\s*2\.25 1\.5\s*\] 0 d/);
 });
+
+test('templates: unclosed braces take no time', () => {
+  const start = performance.now();
+  for (const t of [`{{${' '.repeat(600)}`, `{{{${' '.repeat(600)}`, '{{'.repeat(40000)]) assert.equal(fillTemplate(t, {}), t);
+  assert.ok(performance.now() - start < 1000);
+  assert.equal(fillTemplate('{{  a  }}|{{{  a  }}}|{{#if a }}y{{ else }}n{{/if }}', { a: '<' }), '&lt;|<|y');
+});
+
+test('hostile input fails with a clear message, or not at all', async () => {
+  const data = { a: 1, o: Object.create(null), t: JSON.parse('{"toString":1}') };
+  assert.equal(fillTemplate('[{{o}}{{{o}}}{{t}}{{{t}}}]', data), '[]');
+  assert.throws(() => fillTemplate('{{#if a}}'.repeat(20000) + '{{/if}}'.repeat(20000), data), /^Error: html-to-pdf: template nests blocks/);
+  await htmlToPdf(`<style>${'@media print{'.repeat(20000)}p{color:red}</style><p>x</p>`);
+  for (const html of [null, undefined, 42]) await assert.rejects(htmlToPdf(html), /^TypeError: html-to-pdf: htmlToPdf\(\) takes the HTML as a string/);
+});

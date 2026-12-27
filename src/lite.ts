@@ -79,6 +79,9 @@ export async function htmlToPdf(html: string, options: LiteOptions = {}): Promis
 
 /** @internal The laid out document, before it is written. */
 export async function layoutHtml(html: string, options: LiteOptions = {}) {
+  if (typeof html !== "string") {
+    throw new TypeError(`html-to-pdf: htmlToPdf() takes the HTML as a string, not ${html === null ? "null" : typeof html}`);
+  }
   const { maxPages, maxImagePixels, maxShapes } = options.limits ?? {};
   const limits = resolveLimits({ maxPages: limitOf("maxPages", options.maxPages, 1000) }, { maxPages, maxImagePixels, maxShapes });
   const doc = parseHtml(options.data === undefined ? html : fillTemplate(html, options.data));

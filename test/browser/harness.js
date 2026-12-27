@@ -49,7 +49,8 @@ export async function launch() {
   // Loaded only here: unit tests read PDFs with this file on Node 18, which Playwright refuses.
   const engine = { chromium: 1, firefox: 1, webkit: 1 }[ENGINE] && (await import('playwright'))[ENGINE];
   if (!engine) throw new Error(`unknown HTML_TO_PDF_BROWSER "${ENGINE}"`);
-  return engine.launch();
+  // Linux Chromium rounds glyph widths to whole pixels, which no PDF does.
+  return engine.launch(ENGINE === 'chromium' ? { args: ['--font-render-hinting=none'] } : {});
 }
 
 /**
