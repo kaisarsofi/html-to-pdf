@@ -97,6 +97,8 @@ These are on by default, so a document can look different from 0.4.2:
 - Server: `storePdf()` includes `fields`, `config` and `ignoreLayoutConfig` in its key, so a changed server value
   is not answered with the old PDF; `nodePdfHandler()` on Fastify keeps the headers set by hooks and plugins
   (CORS, cookies), and answers 405 to a method other than POST.
+- `<PdfButton>` in `0.5.0-beta.0` did nothing unless it was given `onDone`.
+- Documentation samples that did not type-check under `strict` TypeScript.
 - Boxes whose borders differ in colour are drawn as a browser draws them: arrows made from borders are triangles
   and not rectangles, and the border follows round corners.
 - A dashed or dotted border on some sides only (`border-bottom: 1px dashed`) was drawn solid.

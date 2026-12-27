@@ -39,7 +39,7 @@ You need a page with something on it to save. This one will do:
 ```ts
 import { downloadPdf } from '@kaisarsofi/html-to-pdf';
 
-document.querySelector('#save').onclick = () => downloadPdf('#invoice', 'invoice.pdf');
+document.querySelector<HTMLButtonElement>('#save')!.onclick = () => downloadPdf('#invoice', 'invoice.pdf');
 ```
 
 Click the button. A PDF lands in your downloads. Try selecting its text: it is real text.
@@ -93,7 +93,7 @@ browser measures the page, and your server writes the file.
 ```ts
 import { openPdf } from '@kaisarsofi/html-to-pdf';
 
-document.querySelector('#save').onclick = () => openPdf('#invoice', '/api/pdf');
+document.querySelector<HTMLButtonElement>('#save')!.onclick = () => openPdf('#invoice', '/api/pdf');
 ```
 
 **On the server**, add one route:
@@ -148,7 +148,12 @@ the values you rely on. Mark them in the page:
 And give the server's value for each request:
 
 ```ts
-app.post('/api/invoices/:id/pdf', nodePdfHandler({
+import type { Request } from 'express';
+import { nodePdfHandler } from '@kaisarsofi/html-to-pdf/server';
+
+type InvoiceRequest = Request & { user?: { id: string } }; // `user` is what your login adds
+
+app.post('/api/invoices/:id/pdf', nodePdfHandler<InvoiceRequest>({
   authorize: (req) => !!req.user, // your own login check
   options: async (req) => {
     const invoice = await loadInvoice(req.params.id); // your own code

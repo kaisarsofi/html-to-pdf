@@ -108,9 +108,12 @@ a `(req, res)` handler for Express, Node's `http`, Fastify and NestJS. It reads 
 uses one a parser already read (`express.raw`, Fastify after `acceptLayouts(app)`).
 
 ```ts
+import type { Request } from 'express';
 import { nodePdfHandler } from '@kaisarsofi/html-to-pdf/server';
 
-app.post('/api/invoices/:id/pdf', nodePdfHandler({
+type InvoiceRequest = Request & { user?: { id: string } }; // `user` is what your login adds
+
+app.post('/api/invoices/:id/pdf', nodePdfHandler<InvoiceRequest>({
   authorize: (req) => !!req.user,
   options: async (req) => {
     const invoice = await db.invoices.find(req.params.id);
