@@ -123,6 +123,10 @@ Works in Next.js as it is. [Next.js, Vue and plain HTML](./docs/frameworks.md)
 
 ### PDF made on your server
 
+<div align="center">
+<img src="https://raw.githubusercontent.com/kaisarsofi/html-to-pdf/main/docs/media/server.webp" width="800" alt="Step by step: openPdf in the browser, createPdfHandler on the server, then a PDF written by the server." />
+</div>
+
 ```ts
 // Browser: measures the page, sends it, opens the PDF in a new tab
 import { openPdf } from '@kaisarsofi/html-to-pdf';
@@ -179,6 +183,10 @@ createPdfHandler({
 Whatever the browser sent for `total` is thrown away. If the element is missing, the request is refused.
 
 ### A PDF from your own HTML, with no browser
+
+<div align="center">
+<img src="https://raw.githubusercontent.com/kaisarsofi/html-to-pdf/main/docs/media/lite.webp" width="800" alt="Step by step: htmlToPdf with your own HTML and data, run on the server, then a PDF made without a browser." />
+</div>
 
 ```ts
 import { htmlToPdf } from '@kaisarsofi/html-to-pdf/lite';
