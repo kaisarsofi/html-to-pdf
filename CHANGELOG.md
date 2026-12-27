@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0] — Unreleased
+## [0.5.0] — 2026-12-27
 
 PDFs can now be made on a server without Chrome, web fonts embed as they are, and pages break like a
 printed document. Code written for 0.4.2 keeps working; what looks different is under
