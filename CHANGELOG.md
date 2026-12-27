@@ -94,6 +94,9 @@ These are on by default, so a document can look different from 0.4.2:
 
 ### Fixed
 
+- Server: `storePdf()` includes `fields`, `config` and `ignoreLayoutConfig` in its key, so a changed server value
+  is not answered with the old PDF; `nodePdfHandler()` on Fastify keeps the headers set by hooks and plugins
+  (CORS, cookies), and answers 405 to a method other than POST.
 - Boxes whose borders differ in colour are drawn as a browser draws them: arrows made from borders are triangles
   and not rectangles, and the border follows round corners.
 - A dashed or dotted border on some sides only (`border-bottom: 1px dashed`) was drawn solid.

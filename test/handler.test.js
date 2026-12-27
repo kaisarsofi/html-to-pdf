@@ -12,6 +12,7 @@ import {
   createPdfHandler,
   nodePdfHandler,
   packLayout,
+  storePdf,
   LayoutError,
 } from "../dist/server.js";
 import { layoutFixture } from "./fixtures/layout.js";
@@ -250,8 +251,54 @@ test("nodePdfHandler: uses a body a parser already read (express.raw, Fastify)",
   assert.equal(out.statusCode, 200);
   assert.equal(Buffer.from(out.body.slice(0, 5)).toString(), "%PDF-");
 
-  // A Fastify reply: written through reply.raw after hijacking.
-  let hijacked = false;
-  await nodePdfHandler()(req, { raw: res, hijack: () => (hijacked = true), statusCode: 0, setHeader() {}, end() {} });
-  assert.ok(hijacked);
+});
+
+test("nodePdfHandler: a Fastify reply answers, so headers set by hooks and plugins are kept", async () => {
+  const sent = { headers: { "access-control-allow-origin": "https://app.example" } };
+  const reply = {
+    raw: {},
+    code: (status) => (sent.status = status),
+    header: (k, v) => (sent.headers[k] = v),
+    send: (body) => (sent.body = body),
+  };
+  await nodePdfHandler()({ method: "POST", headers: {}, body: Buffer.from(JSON.stringify(layoutFixture(1))) }, reply);
+  assert.equal(sent.status, 200);
+  assert.equal(sent.headers["content-type"], "application/pdf");
+  assert.equal(sent.headers["access-control-allow-origin"], "https://app.example");
+  assert.equal(Buffer.from(sent.body.slice(0, 5)).toString(), "%PDF-");
+});
+
+test("nodePdfHandler: a method other than POST is answered 405", async () => {
+  const server = http.createServer(nodePdfHandler());
+  await new Promise((r) => server.listen(0, r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    assert.equal((await fetch(url)).status, 405);
+    const put = await fetch(url, { method: "PUT", body: JSON.stringify(layoutFixture(1)) });
+    assert.equal(put.status, 405);
+  } finally {
+    server.close();
+  }
+});
+
+test("storePdf: a changed field or config is a new PDF, not the stored one", async () => {
+  const store = new Map();
+  const body = JSON.stringify(invoiceLayout());
+  const make = (options) =>
+    storePdf(body, {
+      title: "INV-1",
+      find: async (key) => store.get(key),
+      save: async (key, pdf) => {
+        store.set(key, pdf.bytes);
+        return pdf.bytes;
+      },
+      ...options,
+    });
+  const old = await make({ fields: { total: "Rs 100" } });
+  const changed = await make({ fields: { total: "Rs 200" } });
+  assert.equal(changed.created, true);
+  assert.notEqual(changed.key, old.key);
+  assert.equal((await make({ fields: { total: "Rs 200" } })).created, false);
+  assert.equal((await make({ fields: { total: "Rs 200" }, config: { page: { watermark: "DRAFT" } } })).created, true);
+  assert.equal((await make({ fields: { total: "Rs 200" }, ignoreLayoutConfig: true })).created, true);
 });

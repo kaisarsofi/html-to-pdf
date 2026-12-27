@@ -173,8 +173,9 @@ can be drawn over them: see [untrusted input](#the-layout-is-untrusted-input).
 
 **About `storePdf`:**
 
-- The key covers the page, `title` and this package's version. If you also vary `config` or `fonts` between
-  calls (a watermark for drafts, say), put what varies in the path you store under.
+- The key covers the page, `title`, `fields`, `config`, `ignoreLayoutConfig` and this package's version, so a
+  changed total or a draft watermark is a new file. If you vary `fonts` or other options between calls, put what
+  varies in the path you store under.
 - Two clicks at the same moment can both find nothing and both save. They save the same document under the same
   key, so let the second overwrite the first or be ignored.
 - **The same version returns the same stored file.** The key includes this package's version, not its code. If you

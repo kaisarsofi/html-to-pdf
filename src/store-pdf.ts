@@ -35,6 +35,15 @@ export async function pdfKey(
   return sha256(all);
 }
 
+/** The `parts` of a key for what only the server decides: its fields and config. */
+export function renderKeyParts(render: RenderLayoutOptions): (string | boolean)[] {
+  return [
+    JSON.stringify(render.fields ?? null),
+    JSON.stringify(render.config ?? null),
+    render.ignoreLayoutConfig ?? false,
+  ];
+}
+
 /**
  * A file name safe in any storage path or header: `pdfFileName('Kashmir – 5 days')` is `Kashmir-5-days.pdf`.
  * Cut to `maxLength` characters before the extension: most file systems take 255 in all.
@@ -71,8 +80,8 @@ export type StorePdfOptions<T> = Omit<RenderLayoutOptions, "config"> & {
  *   });
  *
  * Throws `LayoutError` for a body that is not a valid layout: answer 400. The key covers the page, the
- * title and this package's version; if you also vary `config` or `fonts` between calls, put what varies
- * in the path you store under.
+ * title, `fields`, `config`, `ignoreLayoutConfig` and this package's version; if you also vary `fonts` or
+ * other options between calls, put what varies in the path you store under.
  */
 export async function storePdf<T>(
   layout: Uint8Array | ArrayBuffer | string,
@@ -84,7 +93,7 @@ export async function storePdf<T>(
   const size = isBody ? (typeof layout === "string" ? layout.length : layout.byteLength) : 0;
   if (!size) throw new LayoutError("the request has no body");
 
-  const key = await pdfKey(layout, title);
+  const key = await pdfKey(layout, title, ...renderKeyParts({ ...render, ...(config ? { config } : {}) }));
   const existing = await find(key);
   if (existing) return { key, stored: existing, created: false };
 
