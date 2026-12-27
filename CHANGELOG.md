@@ -71,6 +71,14 @@ printed document. Code written for 0.4.2 keeps working; what looks different is 
   [migrating](./docs/migrating.md), and a [comparison](./docs/comparison.md) with five other tools, measured by
   `npm run compare`.
 
+### Security
+
+- A crafted PNG could hang the process writing the PDF, or use far more memory and time than the image
+  limits allow. PNGs are now checked and stripped to their picture before decoding; animated, damaged
+  and oversized ones are left out with a warning.
+- An `authorize` that threw could end a Node server using `nodePdfHandler()`. It now answers `500` and
+  calls `onError`.
+
 ### Changed in 0.5.0
 
 These are on by default, so a document can look different from 0.4.2:

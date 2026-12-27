@@ -58,6 +58,7 @@ import {
   type ImageLoader,
   type ImageResolution,
 } from "./image-embed.js";
+import { safePng } from "./safe-png.js";
 import {
   fitImage,
   hasRadius,
@@ -294,7 +295,7 @@ export async function writeLayoutPdf(
         kind === "jpg"
           ? pdfDoc.embedJpg(bytes)
           : kind === "png"
-            ? pdfDoc.embedPng(bytes)
+            ? safePng(bytes).then((png) => pdfDoc.embedPng(png))
             : Promise.reject(new Error("unsupported image format"))
       ).catch((err: unknown) => {
         warnings.push(

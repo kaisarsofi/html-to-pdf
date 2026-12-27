@@ -268,8 +268,9 @@ What a browser sends to your server is not trusted:
 - It cannot make your server open a URL or a file.
 - It cannot choose passwords, fonts or limits. Those are the server's.
 
-**Your part:** put the route behind your login with `authorize`, and use
-[`fields`](#values-only-the-server-decides) for values that must be right.
+**Your part:** put the route behind your login with `authorize`. [`fields`](#values-only-the-server-decides)
+replace the values you name, but are not tamper-proof: build documents others must trust from your own data.
+To report a problem, see [SECURITY.md](./SECURITY.md).
 [The details](./docs/server.md#the-layout-is-untrusted-input)
 
 ## Questions

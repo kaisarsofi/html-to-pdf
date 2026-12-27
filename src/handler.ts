@@ -103,8 +103,14 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
   );
 
   const authorize = async (request: Req): Promise<PdfAnswer | null> => {
-    if (options.authorize && !(await options.authorize(request))) {
-      return json(401, { error: "Not allowed to make PDFs." });
+    try {
+      if (options.authorize && !(await options.authorize(request))) {
+        return json(401, { error: "Not allowed to make PDFs." });
+      }
+    } catch (error) {
+      // Never let it escape: in Node's http and Express 4 an unhandled rejection ends the process.
+      options.onError?.(error, request);
+      return json(500, { error: "The PDF could not be made." });
     }
     return null;
   };

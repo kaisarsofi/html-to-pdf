@@ -8,6 +8,7 @@
  */
 
 import type { PDFDocument, PDFImage } from "pdf-lib";
+import { safePng } from "./safe-png.js";
 
 export type ImageLoader = (
   src: string,
@@ -119,7 +120,7 @@ export async function embedBlob(
   config: ImageResolution | null,
 ): Promise<PDFImage> {
   const { bytes, kind } = await prepareImageBytes(blob, requiredWidth, config);
-  return kind === "png" ? pdfDoc.embedPng(bytes) : pdfDoc.embedJpg(bytes);
+  return kind === "png" ? pdfDoc.embedPng(await safePng(bytes)) : pdfDoc.embedJpg(bytes);
 }
 
 /**

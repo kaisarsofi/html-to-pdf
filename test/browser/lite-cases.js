@@ -6,7 +6,7 @@ export const BASE = `
   body { font-family: Inter; font-size: 14px; line-height: 1.5; margin: 0; font-kerning: none; font-variant-ligatures: none; font-feature-settings: "calt" 0; }
 `;
 const lorem = 'The quick brown fox jumps over the lazy dog while seven wizards calmly mix a rather large jar of quince jam for tea.';
-const px = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAFCAIAAADzBuo/AAAAEElEQVR4nGP4z8CAB+GTG8HSALfKMc/7+K2+AAAAAElFTkSuQmCC';
+const px = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAFCAIAAADzBuo/AAAAEklEQVR4nGP4z8CAB+GTo7U0AEcnMc9o0FB3AAAAAElFTkSuQmCC';
 
 export const CASES = {
   paragraphs: `<h1>Title one</h1><p>${lorem}</p><p>${lorem} ${lorem}</p><h2>Second</h2><p>End</p><h3>Third</h3><h4>Fourth</h4><h5>Fifth</h5><h6>Sixth</h6>`,

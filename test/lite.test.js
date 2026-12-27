@@ -6,7 +6,7 @@ import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 import { fillTemplate, htmlToPdf, layoutHtml } from '../dist/lite.js';
 import { inspectPdf } from './browser/harness.js';
 
-const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAFCAIAAADzBuo/AAAAEElEQVR4nGP4z8CAB+GTG8HSALfKMc/7+K2+AAAAAElFTkSuQmCC';
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAFCAIAAADzBuo/AAAAEklEQVR4nGP4z8CAB+GTo7U0AEcnMc9o0FB3AAAAAElFTkSuQmCC';
 const read = async (html, options) => {
   const r = await htmlToPdf(html, options);
   return { ...r, ...(await inspectPdf(r.bytes)) };

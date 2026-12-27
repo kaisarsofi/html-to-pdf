@@ -168,7 +168,8 @@ await renderLayout(body, { fields: { total: invoice.totalFormatted } });
 - An element may appear more than once (a total in the summary and in the table); each copy gets the value.
 - A field inside another field belongs to the inner one.
 
-Fields make the values you name right. The rest of the page is still what the user's browser drew.
+Fields make the values you name right. The rest of the page is still what the user's browser drew, so it
+can be drawn over them: see [untrusted input](#the-layout-is-untrusted-input).
 
 **About `storePdf`:**
 
@@ -222,7 +223,8 @@ A layout arrives from a client, so treat it like any other request body:
   `browserConfig(layout.config)` shows what is kept.
 - **Images are PNG or JPEG**, checked by their first bytes, and PNGs together may decode to at most
   `limits.maxImagePixels` (100 million): a few KB of PNG can claim to be 20000 × 20000 pixels and
-  take seconds to decode.
+  take seconds to decode. Animated PNGs, damaged ones and ones holding far more data than their size
+  needs are left out with a warning, and text and other extra chunks are dropped before decoding.
 - **Names are looked up as the layout's own.** A reference to `constructor` or `__proto__` is
   refused like any other missing one.
 - **Links are limited** to `http`, `https`, `mailto` and `tel`. A `javascript:` link is refused.
@@ -237,12 +239,13 @@ A layout arrives from a client, so treat it like any other request body:
   Also cap the request body itself: the handler does (`maxBodyBytes`), as do `acceptLayouts` on
   Fastify and `express.raw`'s `limit` on Express. The handler also writes at most `concurrency`
   PDFs at once, so a burst of requests queues instead of exhausting memory.
-- **The content is whatever the client says, except fields.** The layout is the client's own
-  rendering of the page; anyone who can call your endpoint can make it write a PDF that says
-  anything. Put the route behind your login (`authorize`), and put every value you will rely on
-  later — a total, a name, a date — in a [field](#values-only-the-server-decides) or in the
-  server-set header, footer or watermark. For a document that must be entirely your own, render
-  it from your own data with `pdfFromPage()` below.
+- **The content is whatever the client says.** The layout is the client's own rendering of the page;
+  anyone who can call your endpoint can make it write a PDF that says anything. Put the route behind
+  your login (`authorize`).
+- **Fields are not tamper-proof.** A [field](#values-only-the-server-decides) replaces the text of the
+  element you marked, but an edited client can still draw a box and other text over it. For a document
+  others must be able to trust (an invoice, a receipt, a certificate), build it from your own data on
+  the server, with [`htmlToPdf()`](./lite.md) or `pdfFromPage()` below.
 
 ### What the server can override
 
