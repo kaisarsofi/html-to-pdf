@@ -160,7 +160,9 @@ export function createBindings(load: () => Library | Promise<Library>) {
       }
       setBusy(true);
       try {
-        onDone?.(await use((lib) => lib.downloadPdf(el, filename, config)));
+        // Not `onDone?.(await …)`: an optional call skips its arguments, so nothing would be built.
+        const result = await use((lib) => lib.downloadPdf(el, filename, config));
+        onDone?.(result);
       } catch (err) {
         onError?.(err instanceof Error ? err : new Error(String(err)));
       } finally {

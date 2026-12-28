@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0] — Unreleased
+## [0.5.0] — 2026-12-27
 
 PDFs can now be made on a server without Chrome, web fonts embed as they are, and pages break like a
 printed document. Code written for 0.4.2 keeps working; what looks different is under
@@ -71,6 +71,12 @@ printed document. Code written for 0.4.2 keeps working; what looks different is 
   [migrating](./docs/migrating.md), and a [comparison](./docs/comparison.md) with five other tools, measured by
   `npm run compare`.
 
+### Fixed since 0.5.0-beta.0
+
+- **Lite:** an unclosed `{{` followed by a long run of spaces, or many `{{`, no longer hangs the template. Deeply
+  nested blocks or `@media`, data that cannot be turned into text, and HTML that is not a string no longer end in a
+  bare `RangeError` or `TypeError`.
+
 ### Security
 
 - A crafted PNG could hang the process writing the PDF, or use far more memory and time than the image
@@ -94,6 +100,11 @@ These are on by default, so a document can look different from 0.4.2:
 
 ### Fixed
 
+- Server: `storePdf()` includes `fields`, `config` and `ignoreLayoutConfig` in its key, so a changed server value
+  is not answered with the old PDF; `nodePdfHandler()` on Fastify keeps the headers set by hooks and plugins
+  (CORS, cookies), and answers 405 to a method other than POST.
+- `<PdfButton>` in `0.5.0-beta.0` did nothing unless it was given `onDone`.
+- Documentation samples that did not type-check under `strict` TypeScript.
 - Boxes whose borders differ in colour are drawn as a browser draws them: arrows made from borders are triangles
   and not rectangles, and the border follows round corners.
 - A dashed or dotted border on some sides only (`border-bottom: 1px dashed`) was drawn solid.

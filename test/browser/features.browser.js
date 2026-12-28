@@ -319,6 +319,19 @@ test('React: usePdf and <PdfButton> build PDFs; the button leaves itself out', a
   await page.context().close();
 });
 
+test('React: <PdfButton> downloads without onDone, from /react and /react-lazy', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['scripts/build-browser-bundle.mjs', 'test/browser/.cache/react-button-app.js', 'test/browser/fixtures/react-button-app.js'], { stdio: 'ignore' });
+  const page = await openPage(browser, '/react.html', {
+    html: '<!doctype html><html><head><title>R</title></head><body><div id="root"></div><script type="module" src="/test/browser/.cache/react-button-app.js"></script></body></html>',
+  });
+  for (const id of ['eager', 'lazy']) {
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10_000 }), page.click(`#${id}`)]);
+    assert.equal(download.suggestedFilename(), `${id}.pdf`);
+  }
+  await page.context().close();
+});
+
 test('requestPdf posts the measured page and returns the answer; openPdf shows it in a tab', async () => {
   const page = await openPage(browser, '/feature.html', { html: doc('<h1>Quote 42</h1>') });
   const posts = [];

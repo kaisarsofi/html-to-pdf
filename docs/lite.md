@@ -49,7 +49,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const invoice = await loadInvoice((await params).id, req); // your code: check who may read it
   const html = await readFile('templates/invoice.html', 'utf8');
   const { bytes } = await htmlToPdf(html, { data: invoice });
-  return new Response(bytes, { headers: { 'content-type': 'application/pdf' } });
+  return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'application/pdf' } });
 }
 ```
 

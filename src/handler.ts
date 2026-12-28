@@ -12,7 +12,7 @@
 import type { PdfResult } from "./config.js";
 import { DEFAULT_MAX_BODY_BYTES, LayoutError, limitOf, resolveLimits, type LayoutLimits } from "./core/limits.js";
 import { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
-import { pdfFileName, pdfKey } from "./store-pdf.js";
+import { pdfFileName, pdfKey, renderKeyParts } from "./store-pdf.js";
 
 /** What a stored PDF answers with: at least its link, plus anything you add. */
 export type StoredPdf = { url: string } & Record<string, unknown>;
@@ -121,12 +121,7 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
       if (body.byteLength > maxBodyBytes) throw tooLarge(maxBodyBytes);
       const render = (await options.options?.(request)) ?? {};
       // Everything that decides the PDF: the page, and the options only the server knows.
-      const key = await pdfKey(
-        body,
-        JSON.stringify(render.fields ?? null),
-        JSON.stringify(render.config ?? null),
-        render.ignoreLayoutConfig ?? false,
-      );
+      const key = await pdfKey(body, ...renderKeyParts(render));
       if (options.save) {
         const existing = await options.find?.(key, { request });
         if (existing) return json(200, existing);
@@ -229,9 +224,11 @@ type NodeResponse = {
   statusCode: number;
   setHeader(name: string, value: string): unknown;
   end(body?: Uint8Array | string): unknown;
-  /** a Fastify reply's Node response */
+  /** a Fastify reply's Node response, and the reply's own way of answering */
   raw?: NodeResponse;
-  hijack?: () => unknown;
+  code?: (status: number) => unknown;
+  header?: (name: string, value: string) => unknown;
+  send?: (body: Uint8Array) => unknown;
 };
 
 async function readNodeBody(req: NodeRequest, max: number): Promise<Uint8Array> {
@@ -272,10 +269,8 @@ export function nodePdfHandler<Req extends NodeRequest = NodeRequest>(
 ): (req: Req, res: NodeResponse) => Promise<void> {
   const responder = createPdfResponder(options);
   return async (req, reply) => {
-    const res = reply.raw ?? reply;
-    // Fastify: this handler writes the answer itself.
-    if (reply.raw && reply.hijack) reply.hijack();
-    let answer: PdfAnswer | null = await responder.authorize(req);
+    let answer: PdfAnswer | null =
+      req.method === "POST" ? await responder.authorize(req) : json(405, { error: "Use POST." });
     if (!answer) {
       try {
         answer = await responder.respond(await readNodeBody(req, responder.maxBodyBytes), req);
@@ -286,6 +281,15 @@ export function nodePdfHandler<Req extends NodeRequest = NodeRequest>(
             : json(400, { error: "The body could not be read." });
       }
     }
+    if (reply.raw && reply.code && reply.header && reply.send) {
+      // A Fastify reply: answered through it, so that headers set by hooks and plugins (CORS,
+      // cookies) are sent. Bytes, so that no serializer touches the body.
+      reply.code(answer.status);
+      for (const [name, value] of Object.entries(answer.headers)) reply.header(name, value);
+      await reply.send(typeof answer.body === "string" ? new TextEncoder().encode(answer.body) : answer.body);
+      return;
+    }
+    const res = reply.raw ?? reply;
     res.statusCode = answer.status;
     for (const [name, value] of Object.entries(answer.headers)) res.setHeader(name, value);
     res.end(answer.body);

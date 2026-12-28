@@ -39,7 +39,7 @@ export function Report() {
 
   async function upload() {
     const result = await pdf.generate();
-    if (result) await fetch('/api/reports', { method: 'POST', body: result.bytes });
+    if (result) await fetch('/api/reports', { method: 'POST', body: new Uint8Array(result.bytes) });
   }
 
   return (
