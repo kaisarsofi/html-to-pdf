@@ -12,7 +12,10 @@
  * Node only. The PDFs are the same as without it.
  */
 
+import { createRequire } from "node:module";
 import os from "node:os";
+import { cwd } from "node:process";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import type { PdfResult } from "./config.js";
 import { LayoutError, limitOf } from "./core/limits.js";
@@ -44,8 +47,8 @@ export type PdfPoolOptions = {
 
 export type PdfPool = {
   /**
-   * `htmlToPdf()` of /lite, on a thread. `images` must be a map of bytes: a function cannot be sent
-   * to a thread, and neither can `fontkit`.
+   * `htmlToPdf()` of /lite, on a thread. An `images` function runs here, not on the thread, and the
+   * time it takes counts towards `timeoutMs`. `fontkit` cannot be sent to a thread.
    */
   htmlToPdf(html: string, options?: LiteOptions): Promise<PdfResult>;
   /** `renderLayout()` of /server, on a thread. `fontkit` cannot be sent to one. */
@@ -57,18 +60,30 @@ export type PdfPool = {
   close(): Promise<void>;
 };
 
-/** @internal What is sent to a thread. */
+/** @internal What is sent to a thread. `asksForImages`: `images` was a function, which stays here. */
 export type PoolJob =
-  | { kind: "html"; input: string; options: LiteOptions }
+  | { kind: "html"; input: string; options: LiteOptions; asksForImages: boolean }
   | { kind: "layout"; input: PdfLayout | string | Uint8Array; options: RenderLayoutOptions };
+
+/** @internal The answer to a thread that asked for an image. */
+export type PoolImage = { kind: "image"; src: string; bytes: Uint8Array | null; failed: boolean };
 
 /** @internal What a thread answers. */
 export type PoolReply =
+  | { imageSrc: string }
   | { pdf: PdfResult }
   | { error: { name: string; message: string; stack?: string | undefined } };
 
-type Task = { job: PoolJob; resolve(pdf: PdfResult): void; reject(error: unknown): void };
-type Thread = { worker: Worker; task: Task | null; timer?: ReturnType<typeof setTimeout>; stopping: boolean };
+type ImageLoader = Extract<LiteOptions["images"], Function>;
+type Task = {
+  job: PoolJob;
+  loadImage?: ImageLoader | undefined;
+  /** What `loadImage` threw: reported as it is, not as the thread's copy. */
+  imageError?: { error: unknown };
+  resolve(pdf: PdfResult): void;
+  reject(error: unknown): void;
+};
+type Thread = { worker: Worker; installed: boolean; task: Task | null; timer?: ReturnType<typeof setTimeout>; stopping: boolean };
 
 /** The longest a timer can wait; past it Node fires at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -91,11 +106,27 @@ function revive({ name, message, stack }: { name: string; message: string; stack
   return error;
 }
 
+const isNotFound = (error: unknown) =>
+  /^(ERR_)?MODULE_NOT_FOUND$/.test(String((error as { code?: unknown } | null | undefined)?.code));
+
+/**
+ * The thread's file in the app's node_modules. For a bundler that moved this file and lost that one:
+ * webpack in Next.js writes its path as a web address.
+ */
+function installedWorker(): URL | null {
+  try {
+    const entry = createRequire(`${cwd()}/`).resolve("@kaisarsofi/html-to-pdf/node-pool");
+    return new URL("./pool-worker.js", pathToFileURL(entry));
+  } catch {
+    return null;
+  }
+}
+
 function crash(cause: unknown): PdfPoolError {
   const code = (cause as { code?: unknown } | null | undefined)?.code;
   const why =
     code === "ERR_WORKER_OUT_OF_MEMORY" ? "the PDF needed more memory than its thread may use (maxMemoryMb)"
-    : code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND"
+    : isNotFound(cause)
       ? "the thread's file was not found; keep this package out of your server bundle (in Next.js, serverExternalPackages)"
     : "the thread writing the PDF stopped";
   return new PdfPoolError("crashed", why, { cause });
@@ -117,6 +148,7 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
 
   const threads = new Set<Thread>();
   const queue: Task[] = [];
+  let installed: URL | null = null;
   let closing: Promise<void> | null = null;
   let closed = () => {};
 
@@ -128,6 +160,20 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
     return task;
   };
 
+  /** Loads an image a thread asked for, and sends it. */
+  const sendImage = async (thread: Thread, task: Task, src: string) => {
+    let image: PoolImage;
+    try {
+      const bytes = await task.loadImage?.(src);
+      image = { kind: "image", src, bytes: bytes ? new Uint8Array(bytes) : null, failed: false };
+    } catch (error) {
+      task.imageError ??= { error };
+      image = { kind: "image", src, bytes: null, failed: true };
+    }
+    // It may have timed out meanwhile, and the thread be gone or on another PDF.
+    if (thread.task === task) thread.worker.postMessage(image, image.bytes ? [image.bytes.buffer] : []);
+  };
+
   const stop = (thread: Thread) => {
     thread.stopping = true;
     thread.worker.ref(); // so that the process waits for it, and `close()` settles
@@ -135,22 +181,35 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
   };
 
   const start = (): Thread => {
-    const worker = new Worker(new URL("./pool-worker.js", import.meta.url), {
+    const settings = {
       name: "html-to-pdf",
       execArgv: [], // the process's own flags (loaders, --input-type) are not for this file
       ...(maxMemoryMb !== undefined ? { resourceLimits: { maxOldGenerationSizeMb: maxMemoryMb } } : {}),
-    });
-    const thread: Thread = { worker, task: null, stopping: false };
+    };
+    // The second is written this way for bundlers: they find the file, and bundle it, by this pattern.
+    const worker = installed
+      ? new Worker(installed, settings)
+      : new Worker(new URL("./pool-worker.js", import.meta.url), settings);
+    const thread: Thread = { worker, installed: installed !== null, task: null, stopping: false };
     worker.on("message", (reply: PoolReply) => {
+      if ("imageSrc" in reply) {
+        if (thread.task) void sendImage(thread, thread.task, reply.imageSrc);
+        return;
+      }
       const task = take(thread);
       if ("pdf" in reply) task?.resolve(reply.pdf);
-      else task?.reject(revive(reply.error));
+      else task?.reject(task.imageError ? task.imageError.error : revive(reply.error));
       if (!thread.stopping) worker.unref(); // an idle pool does not keep the process running
       pump();
     });
     worker.on("error", (error) => {
-      thread.stopping = true; // "exit" follows
-      take(thread)?.reject(crash(error));
+      thread.stopping = true; // "exit" follows, and starts another thread if one is needed
+      const task = take(thread);
+      if (isNotFound(error) && !thread.installed && (installed ??= installedWorker())) {
+        if (task) queue.unshift(task);
+        return;
+      }
+      task?.reject(crash(error));
     });
     worker.on("exit", () => {
       take(thread)?.reject(crash(undefined));
@@ -162,10 +221,8 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
   };
 
   const give = (thread: Thread, task: Task) => {
-    const { input } = task.job;
     try {
-      // The bytes are our own copy (see `renderLayout`), so they can be moved.
-      thread.worker.postMessage(task.job, input instanceof Uint8Array ? [input.buffer] : []);
+      thread.worker.postMessage(task.job);
     } catch (error) {
       thread.worker.unref(); // it may have been started for this
       task.reject(new TypeError("html-to-pdf: the options hold something that cannot be sent to a thread, such as a function", { cause: error }));
@@ -210,9 +267,9 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
     }
   };
 
-  const add = (job: PoolJob) =>
+  const add = (job: PoolJob, loadImage?: ImageLoader) =>
     new Promise<PdfResult>((resolve, reject) => {
-      queue.push({ job, resolve, reject });
+      queue.push({ job, loadImage, resolve, reject });
       pump();
     });
 
@@ -224,19 +281,17 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
     async htmlToPdf(html, given = {}) {
       accept();
       refuseFontkit(given);
-      if (typeof given.images === "function") {
-        throw new TypeError("html-to-pdf: `images` cannot be a function in a pool; load the images first and pass a map: { 'logo.png': bytes }");
-      }
       // Filled here: a value with methods (a decimal, a database record) would lose them on the way.
-      const { data, ...rest } = given;
+      const { data, images, ...rest } = given;
       const input = data === undefined || typeof html !== "string" ? html : fillTemplate(html, data);
-      return add({ kind: "html", input, options: rest });
+      if (typeof images === "function") return add({ kind: "html", input, options: rest, asksForImages: true }, images);
+      return add({ kind: "html", input, options: images ? { ...rest, images } : rest, asksForImages: false });
     },
     async renderLayout(layout, given = {}) {
       accept();
       refuseFontkit(given);
       const isBytes = layout instanceof Uint8Array || layout instanceof ArrayBuffer;
-      // A copy: the caller keeps theirs, and a Node Buffer shares its memory with others.
+      // A copy: the caller may change theirs while this waits, and a Node Buffer shares its memory.
       return add({ kind: "layout", input: isBytes ? new Uint8Array(layout) : layout, options: given });
     },
     close() {

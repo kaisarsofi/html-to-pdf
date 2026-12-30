@@ -20,6 +20,18 @@ declare module "node:worker_threads" {
   } | null;
 }
 
+declare module "node:module" {
+  export function createRequire(from: string): { resolve(id: string): string };
+}
+
+declare module "node:url" {
+  export function pathToFileURL(path: string): URL;
+}
+
+declare module "node:process" {
+  export function cwd(): string;
+}
+
 declare module "node:os" {
   const os: { availableParallelism?: () => number; cpus(): unknown[] };
   export default os;

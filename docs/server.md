@@ -253,10 +253,11 @@ process.on('SIGTERM', () => pool.close()); // finishes what it has accepted
 - **A failure stays with its PDF.** It rejects with a `PdfPoolError`, whose `code` is `busy`, `closed`, `timeout`
   or `crashed`. A stopped thread is replaced, and the other PDFs are still written. The ready-made endpoint
   answers `503` for `busy` and `closed`, and `500` for the others. A bad layout is a `LayoutError`, as without a pool.
-- **Functions cannot be sent to a thread.** Pass `images` as a map of bytes, and leave out `fontkit`.
-- **Next.js:** if you build with webpack, set `serverExternalPackages: ['@kaisarsofi/html-to-pdf']` in
-  `next.config`, or the thread's file is not found. Any server you bundle into one file needs the same: keep this
-  package external. Turbopack, the default, needs nothing.
+- **An `images` function works as without a pool.** It runs on the main thread, and its time counts towards
+  `timeoutMs`. Only `fontkit` cannot be used.
+- **Next.js** needs no setup where `node_modules` is there when it runs (`next start`). If you deploy without it
+  (`output: 'standalone'`) and build with webpack, set `serverExternalPackages: ['@kaisarsofi/html-to-pdf']` in
+  `next.config`. Any other server you bundle into one file needs the same: `node_modules`, or this package external.
 - **Leave it out** on edge runtimes, which have no threads, and on serverless functions that handle one
   request at a time.
 

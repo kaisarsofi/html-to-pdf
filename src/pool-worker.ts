@@ -3,16 +3,35 @@
 import { parentPort } from "node:worker_threads";
 import type { PdfResult } from "./config.js";
 import { htmlToPdf } from "./lite.js";
-import type { PoolJob, PoolReply } from "./node-pool.js";
+import type { PoolImage, PoolJob, PoolReply } from "./node-pool.js";
 import { renderLayout } from "./render-layout.js";
 
 const port = parentPort;
 if (!port) throw new Error("html-to-pdf: pool-worker.js is started by createPdfPool(), not imported");
 
-const run = (job: PoolJob): Promise<PdfResult> =>
-  job.kind === "html" ? htmlToPdf(job.input, job.options) : renderLayout(job.input, job.options);
+/** Images asked for and not here yet, by `src`: a document asks for each once. */
+const awaited = new Map<string, { resolve(bytes: Uint8Array | null): void; reject(error: Error): void }>();
 
-port.on("message", async (job: PoolJob) => {
+const askForImage = (src: string) =>
+  new Promise<Uint8Array | null>((resolve, reject) => {
+    awaited.set(src, { resolve, reject });
+    port.postMessage({ imageSrc: src } satisfies PoolReply);
+  });
+
+function run(job: PoolJob): Promise<PdfResult> {
+  if (job.kind === "layout") return renderLayout(job.input, job.options);
+  return htmlToPdf(job.input, job.asksForImages ? { ...job.options, images: askForImage } : job.options);
+}
+
+port.on("message", async (job: PoolJob | PoolImage) => {
+  if (job.kind === "image") {
+    const image = awaited.get(job.src);
+    awaited.delete(job.src);
+    if (job.failed) image?.reject(new Error("the image could not be loaded"));
+    else image?.resolve(job.bytes);
+    return;
+  }
+  awaited.clear();
   let reply: PoolReply;
   try {
     const pdf = await run(job);

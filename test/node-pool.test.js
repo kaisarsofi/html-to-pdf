@@ -2,6 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import { createPdfPool, PdfPoolError, LayoutError } from "../dist/node-pool.js";
 import { htmlToPdf } from "../dist/lite.js";
 import { createPdfHandler, packLayout, renderLayout, storePdf } from "../dist/server.js";
@@ -57,6 +62,66 @@ test("template values with methods print as they do without a pool", () =>
     assert.notEqual(pdf.pageCount, (await htmlToPdf(html, { data: { items: Array(60).fill({}) } })).pageCount);
   }));
 
+const PNG = Buffer.from(layoutFixture(1).images.i0, "base64");
+
+test("an `images` function is asked for each image once, on the main thread", () =>
+  withPool({ threads: 1 }, async (pool) => {
+    const html = "<img src='a.png'><img src='b.png'><img src='a.png'><img src='none.png'>";
+    const loader = (asked) => async (src) => {
+      asked.push(src);
+      await new Promise((r) => setTimeout(r, 5));
+      return src === "none.png" ? null : PNG;
+    };
+    const asked = [];
+    const pdf = await pool.htmlToPdf(html, { images: loader(asked) });
+    assert.deepEqual(asked.sort(), ["a.png", "b.png", "none.png"]);
+    same(pdf, await htmlToPdf(html, { images: loader([]) }));
+    assert.ok(Buffer.from(pdf.bytes).includes("/Image"));
+    assert.ok(PNG.length > 0, "the loader's bytes are left alone");
+
+    const mine = new (class NotFound extends Error {})("no such image");
+    await assert.rejects(pool.htmlToPdf(html, { images: () => { throw mine; } }), (e) => e === mine);
+    await assert.rejects(pool.htmlToPdf(html, { images: () => Promise.reject(mine) }), (e) => e === mine);
+    assert.ok(isPdf((await pool.htmlToPdf("next")).bytes));
+  }));
+
+test("an image that never comes is a timeout, and the pool carries on", () =>
+  withPool({ threads: 1, timeoutMs: 500 }, async (pool) => {
+    let late;
+    const stuck = pool.htmlToPdf("<img src='a.png'>", { images: () => new Promise((r) => (late = r)) });
+    await assert.rejects(stuck, code("timeout"));
+    late(PNG);
+    assert.ok(isPdf((await pool.htmlToPdf("next")).bytes));
+  }));
+
+test("a bundle that lost the thread's file uses the installed one", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "html-to-pdf-"));
+  try {
+    const outfile = path.join(dir, "bundle.mjs");
+    await build({ entryPoints: ["dist/node-pool.js"], outfile, bundle: true, format: "esm", platform: "node", logLevel: "error" });
+    const { createPdfPool: bundled } = await import(pathToFileURL(outfile).href);
+    const body = await packLayout(layoutFixture(5));
+    const pool = bundled({ threads: 2 });
+    const pdfs = await Promise.all([pool.htmlToPdf("a"), pool.renderLayout(body), pool.htmlToPdf("c"), pool.htmlToPdf("d")]);
+    await pool.close();
+    for (const { bytes } of pdfs) assert.ok(isPdf(bytes));
+
+    // Nowhere to be found: the reason is given, and nothing waits forever.
+    const cwd = process.cwd();
+    const lost = bundled({ threads: 2 });
+    process.chdir(dir);
+    try {
+      const failed = await Promise.allSettled([lost.htmlToPdf("a"), lost.htmlToPdf("b"), lost.htmlToPdf("c")]);
+      for (const { reason } of failed) assert.match(reason.message, /serverExternalPackages/);
+      await lost.close();
+    } finally {
+      process.chdir(cwd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the main thread stays free while a long PDF is written", () =>
   withPool({ threads: 1 }, async (pool) => {
     await pool.htmlToPdf("warm");
@@ -104,7 +169,6 @@ test("errors keep their class and message", () =>
 
 test("what cannot be sent to a thread is refused with a reason", () =>
   withPool({ threads: 1 }, async (pool) => {
-    await assert.rejects(pool.htmlToPdf("a", { images: () => null }), /`images` cannot be a function/);
     await assert.rejects(pool.htmlToPdf("a", { fontkit: {} }), /`fontkit`/);
     await assert.rejects(pool.renderLayout("{}", { fields: { a: () => 1 } }), /cannot be sent/);
     assert.ok(isPdf((await pool.htmlToPdf("still works")).bytes));
