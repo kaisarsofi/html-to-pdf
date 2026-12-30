@@ -58,7 +58,7 @@ A long report usually meets `maxPrims`, `maxPages` and `maxLayoutBytes` first; r
 | Option | Default | Of |
 |---|---|---|
 | `maxBodyBytes` | 30 MB (`31_457_280`) | The handlers: the body as sent, gzipped. Larger gets `413`. |
-| `concurrency` | `4` | The handlers: PDFs written at once. At least 1. With a `pool`, as many as it has threads. |
+| `concurrency` | `4` | The handlers: PDFs written at once. At least 1. With a `pool` of your own, as many as it has threads. |
 | `maxQueue` | `64` | The handlers: requests waiting for a turn. Past it, `503`. `0` for no queue. |
 | `createPdfPool({ maxQueue, timeoutMs, maxMemoryMb })` | `64`, 60 s, Node's own | [Worker threads](./server.md#worker-threads): PDFs waiting, time for one, and heap of each thread. |
 | `acceptLayouts(fastify, maxBytes)` | 30 MB | Fastify's own limit, for measured pages only. |

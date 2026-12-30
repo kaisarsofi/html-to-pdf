@@ -47,14 +47,15 @@ export type PdfHandlerOptions<Req> = {
   /** Largest request body as sent (gzipped), in bytes. Default 30 MB. `Infinity` for any size. */
   maxBodyBytes?: number;
   /**
-   * Write the PDFs on worker threads, so that a long one does not hold up other requests: a pool from
-   * `createPdfPool()` (`/node-pool`, Node only). Default: on the thread the handler runs on.
+   * Where the PDFs are written. By default, on Node, on worker threads that the package starts, so
+   * that a long PDF does not hold up other requests. `false`: on the thread the handler runs on. Or
+   * a pool of your own, from `createPdfPool()` (`/node-pool`).
    */
-  pool?: Pick<PdfPool, "renderLayout">;
-  /** PDFs written at once; more wait their turn. Default 4; with a `pool`, as many as it has threads. */
+  pool?: PdfPool | false;
+  /** PDFs written at once; more wait their turn. Default 4; with a `pool` of your own, as many as it has threads. */
   concurrency?: number;
   /**
-   * Requests that may wait for a turn; past that the answer is 503. Default 64. With a `pool`, its own
+   * Requests that may wait for a turn; past that the answer is 503. Default 64. With a `pool` of your own, its
    * `maxQueue` counts, and this one only if you set `concurrency`.
    */
   maxQueue?: number;
@@ -112,8 +113,7 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
   // Checked now, so that a mistake shows when the server starts.
   const maxBodyBytes = limitOf("maxBodyBytes", options.maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
   const limits = resolveLimits(options.limits);
-  const write = options.pool?.renderLayout ?? renderLayout;
-  // A pool has its own turns and queue.
+  // A pool of the caller's has its own turns and queue.
   const gate = createGate(
     Math.max(1, limitOf("concurrency", options.concurrency, options.pool ? Infinity : 4)),
     limitOf("maxQueue", options.maxQueue, 64),
@@ -143,7 +143,9 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
         const existing = await options.find?.(key, { request });
         if (existing) return json(200, existing);
       }
-      const pdf = await gate(() => write(body, { ...render, limits: resolveLimits(limits, render.limits) }));
+      const pdf = await gate(() =>
+        renderLayout(body, { ...(options.pool !== undefined ? { pool: options.pool } : {}), ...render, limits: resolveLimits(limits, render.limits) }),
+      );
       if (options.save) return json(200, await options.save(pdf, { key, request }));
       const name =
         typeof options.filename === "function" ? options.filename(request) : (options.filename ?? "document.pdf");

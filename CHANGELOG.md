@@ -6,14 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **On Node, PDFs are written on worker threads**, so a long one no longer holds up your server's other requests.
+  Nothing to change in your code: `htmlToPdf()`, `renderLayout()`, `storePdf()`, `pdfFromPage()`,
+  `createPdfHandler()` and `nodePdfHandler()` do it by themselves, and make the same PDFs. Up to four threads start
+  when first needed, and each uses memory of its own. `pool: false` writes on the calling thread, as before. Where
+  threads cannot start, that happens by itself, with a warning. Browsers, edge runtimes, Bun, Deno and AWS Lambda
+  work as before. See [server.md](./docs/server.md#worker-threads).
+
 ### Added
 
-- **PDFs on worker threads, for Node servers.** `createPdfPool()` from the new entry point
-  `@kaisarsofi/html-to-pdf/node-pool` has `htmlToPdf()` and `renderLayout()` that write on threads, so a long
-  PDF does not hold up other requests. It has a queue limit, a time limit and an optional memory limit, and
-  replaces a thread that fails. `createPdfHandler()`, `nodePdfHandler()` and `storePdf()` take it as `pool`.
-  Without one, PDFs are written on the calling thread, as before. See
-  [server.md](./docs/server.md#worker-threads).
+- `createPdfPool()`, from the new entry point `@kaisarsofi/html-to-pdf/node-pool`, to set the number of threads, and
+  limits on their queue, time and memory. Pass it as `pool`.
 
 ## [0.5.0] — 2026-12-27
 

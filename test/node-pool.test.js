@@ -1,16 +1,27 @@
-/** PDFs on worker threads: the same PDFs, a server that keeps answering, and every way a job can fail. */
+/**
+ * PDFs on worker threads: by default and with a pool of one's own, the same PDFs, a server that keeps
+ * answering, and every way a job can fail.
+ */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { build as esbuild } from "esbuild";
+import { nodeResolve } from "../scripts/node-resolve.mjs";
 import { createPdfPool, PdfPoolError, LayoutError } from "../dist/node-pool.js";
-import { htmlToPdf } from "../dist/lite.js";
-import { createPdfHandler, packLayout, renderLayout, storePdf } from "../dist/server.js";
+import * as lite from "../dist/lite.js";
+import * as server from "../dist/server.js";
+import { createPdfHandler, packLayout, storePdf } from "../dist/server.js";
 import { layoutFixture } from "./fixtures/layout.js";
+
+const build = (options) => esbuild({ bundle: true, plugins: [nodeResolve()], logLevel: "silent", ...options });
+
+// On this thread, to compare with.
+const htmlToPdf = (html, options) => lite.htmlToPdf(html, { ...options, pool: false });
+const renderLayout = (layout, options) => server.renderLayout(layout, { ...options, pool: false });
 
 const table = (rows) => `<table>${"<tr><td>Some words</td><td>123</td></tr>".repeat(rows)}</table>`;
 const SLOW = table(10_000);
@@ -98,7 +109,7 @@ test("a bundle that lost the thread's file uses the installed one", async () => 
   const dir = mkdtempSync(path.join(os.tmpdir(), "html-to-pdf-"));
   try {
     const outfile = path.join(dir, "bundle.mjs");
-    await build({ entryPoints: ["dist/node-pool.js"], outfile, bundle: true, format: "esm", platform: "node", logLevel: "error" });
+    await build({ entryPoints: ["dist/node-pool.js"], outfile, format: "esm", platform: "node" });
     const { createPdfPool: bundled } = await import(pathToFileURL(outfile).href);
     const body = await packLayout(layoutFixture(5));
     const pool = bundled({ threads: 2 });
@@ -112,7 +123,9 @@ test("a bundle that lost the thread's file uses the installed one", async () => 
     process.chdir(dir);
     try {
       const failed = await Promise.allSettled([lost.htmlToPdf("a"), lost.htmlToPdf("b"), lost.htmlToPdf("c")]);
-      for (const { reason } of failed) assert.match(reason.message, /serverExternalPackages/);
+      for (const { reason } of failed) {
+        assert.ok(reason.code === "unavailable" && /serverExternalPackages/.test(reason.message));
+      }
       await lost.close();
     } finally {
       process.chdir(cwd);
@@ -169,8 +182,8 @@ test("errors keep their class and message", () =>
 
 test("what cannot be sent to a thread is refused with a reason", () =>
   withPool({ threads: 1 }, async (pool) => {
-    await assert.rejects(pool.htmlToPdf("a", { fontkit: {} }), /`fontkit`/);
-    await assert.rejects(pool.renderLayout("{}", { fields: { a: () => 1 } }), /cannot be sent/);
+    await assert.rejects(pool.htmlToPdf("a", { fontkit: {} }), code("unsendable"));
+    await assert.rejects(pool.renderLayout("{}", { fields: { a: () => 1 } }), code("unsendable"));
     assert.ok(isPdf((await pool.htmlToPdf("still works")).bytes));
   }));
 
@@ -202,12 +215,16 @@ test("mistakes in the setup show at once", () => {
   }
 });
 
-test("the handler and storePdf write on the pool they are given", () =>
+test("the handler, storePdf and the plain functions write on the pool they are given", () =>
   withPool({ threads: 1, maxQueue: 0 }, async (pool) => {
     const body = await packLayout(layoutFixture(5));
     const post = (handler, content = body) => handler(new Request("http://x/", { method: "POST", body: content }));
     let used = 0;
-    const counted = { renderLayout: (...args) => (used++, pool.renderLayout(...args)) };
+    const counted = {
+      ...pool,
+      renderLayout: (...args) => (used++, pool.renderLayout(...args)),
+      htmlToPdf: (...args) => (used++, pool.htmlToPdf(...args)),
+    };
     const handler = createPdfHandler({ pool: counted });
 
     const ok = await post(handler);
@@ -217,7 +234,8 @@ test("the handler and storePdf write on the pool they are given", () =>
 
     const { stored } = await storePdf(body, { title: "T", pool: counted, find: () => null, save: async (_key, pdf) => pdf.bytes });
     assert.ok(isPdf(stored));
-    assert.equal(used, 3);
+    assert.ok(isPdf((await lite.htmlToPdf("a", { pool: counted })).bytes));
+    assert.equal(used, 4);
 
     const busy = pool.htmlToPdf(SLOW);
     assert.equal((await post(handler)).status, 503);
@@ -232,3 +250,114 @@ test("a timeout in the handler is a 500 that onError hears about", () =>
     assert.equal(answer.status, 500);
     assert.ok(code("timeout")(errors[0]));
   }));
+
+// ---- with no pool named ---------------------------------------------------------------------------
+
+/** Timer ticks while `run` runs: a handful at most if it holds up this thread. */
+async function ticksDuring(run) {
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 5);
+  const result = await run();
+  clearInterval(timer);
+  return { ticks, result };
+}
+
+test("with nothing set, a long PDF does not hold up the main thread; `pool: false` writes it there", async () => {
+  await lite.htmlToPdf("warm");
+  const free = await ticksDuring(() => lite.htmlToPdf(SLOW));
+  assert.ok(free.ticks > 20, `${free.ticks} ticks`);
+  const held = await ticksDuring(() => lite.htmlToPdf(SLOW, { pool: false }));
+  assert.ok(held.ticks < free.ticks / 2, `${held.ticks} ticks, not under half of ${free.ticks}`);
+  same(free.result, held.result);
+});
+
+test("with nothing set, the ready-made endpoint does not hold up the main thread", async () => {
+  const body = await packLayout(layoutFixture(20_000));
+  const post = (handler) => () => handler(new Request("http://x/", { method: "POST", body }));
+  await post(createPdfHandler())();
+  const free = await ticksDuring(post(createPdfHandler()));
+  const held = await ticksDuring(post(createPdfHandler({ pool: false })));
+  assert.equal(free.result.status, 200);
+  assert.equal(held.result.status, 200);
+  assert.ok(free.ticks > held.ticks * 2 + 5, `${free.ticks} ticks, and ${held.ticks} on this thread`);
+});
+
+test("with nothing set, hundreds of PDFs at once are all written", async () => {
+  const pdfs = await Promise.all(Array.from({ length: 300 }, () => lite.htmlToPdf("a")));
+  assert.ok(pdfs.every(({ bytes }) => isPdf(bytes)));
+});
+
+test("with nothing set, options a thread cannot take still work", async () => {
+  const { default: fontkit } = await import("@pdf-lib/fontkit");
+  assert.ok(isPdf((await lite.htmlToPdf("a", { fontkit })).bytes));
+  const metadata = { title: "T", custom: () => 1 };
+  assert.ok(isPdf((await lite.htmlToPdf("a", { metadata })).bytes));
+  await assert.rejects(server.renderLayout("{}"), LayoutError);
+});
+
+/** Runs a module in a process of its own, and returns what it printed. */
+function inProcess(script, { args = [], env = {}, cwd } = {}) {
+  const run = spawnSync(process.execPath, [...args, "--input-type=module", "-e", script], {
+    timeout: 30_000, encoding: "utf8", env: { ...process.env, ...env }, cwd,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return run;
+}
+const LITE = JSON.stringify(new URL("../dist/lite.js", import.meta.url).href);
+/** Prints how many threads a PDF started. */
+const COUNT_THREADS = `
+  import { syncBuiltinESMExports } from "node:module";
+  import threads from "node:worker_threads";
+  let started = 0;
+  const { Worker } = threads;
+  threads.Worker = class extends Worker { constructor(...args) { super(...args); started++; } };
+  syncBuiltinESMExports();
+  const { htmlToPdf } = await import(${LITE});
+  const pdfs = await Promise.all([htmlToPdf("a"), htmlToPdf("b")]);
+  console.log(pdfs.every((p) => p.pageCount === 1), started);`;
+
+test("threads are started where they help, and the process still ends by itself", () => {
+  assert.match(inProcess(COUNT_THREADS).stdout, /^true [12]\n$/);
+  assert.equal(inProcess(COUNT_THREADS, { env: { AWS_LAMBDA_FUNCTION_NAME: "f" } }).stdout, "true 0\n");
+  assert.equal(inProcess(COUNT_THREADS.replaceAll('htmlToPdf("a")', 'htmlToPdf("a", { pool: false })').replaceAll('htmlToPdf("b")', 'htmlToPdf("b", { pool: false })')).stdout, "true 0\n");
+});
+
+test("where threads cannot start, PDFs are written on the main thread, with one warning", () => {
+  const script = `
+    import { syncBuiltinESMExports } from "node:module";
+    import threads from "node:worker_threads";
+    threads.Worker = class { constructor() { throw new Error("no threads here"); } };
+    syncBuiltinESMExports();
+    const { htmlToPdf } = await import(${LITE});
+    const pdfs = await Promise.all([htmlToPdf("a"), htmlToPdf("b")]);
+    pdfs.push(await htmlToPdf("c"));
+    console.log(pdfs.every((p) => p.pageCount === 1));`;
+  const { stdout, stderr } = inProcess(script);
+  assert.equal(stdout, "true\n");
+  assert.equal(stderr.split("written on the main thread").length, 2, stderr);
+});
+
+test("a server bundled into one file, with no node_modules, still writes PDFs", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "html-to-pdf-"));
+  try {
+    for (const format of ["esm", "cjs"]) {
+      const outfile = path.join(dir, `app.${format === "esm" ? "mjs" : "cjs"}`);
+      await build({
+        stdin: { contents: `import { htmlToPdf } from "./dist/lite.js"; htmlToPdf("a").then((p) => console.log(p.pageCount));`, resolveDir: process.cwd() },
+        outfile, format, platform: "node",
+      });
+      const run = spawnSync(process.execPath, [outfile], { cwd: dir, encoding: "utf8", timeout: 30_000 });
+      assert.equal(run.stdout, "1\n", run.stderr);
+      assert.match(run.stderr, /written on the main thread/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bundle for browsers or edge runtimes has nothing of Node's threads in it", async () => {
+  const { outputFiles } = await build({
+    entryPoints: ["dist/lite.js", "dist/server.js"], outdir: "out", write: false, format: "esm", platform: "browser",
+  });
+  for (const { text } of outputFiles) assert.ok(!text.includes("worker_threads"));
+});

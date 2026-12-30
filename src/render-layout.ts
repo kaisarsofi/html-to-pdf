@@ -25,8 +25,9 @@ import {
 } from "./core/wire.js";
 import { resolveLimits } from "./core/limits.js";
 import { loadBundledInter } from "./fonts/bundled.js";
+import { onPool, type PoolOption } from "./on-pool.js";
 
-export type RenderLayoutOptions = {
+export type RenderLayoutOptions = PoolOption & {
   /**
    * Options that override the ones the layout was extracted with, field by field (`page` merges
    * one level deep). On a server, set here whatever the client must not decide: a fixed footer,
@@ -137,6 +138,13 @@ function mergeConfig(
 export async function renderLayout(
   input: PdfLayout | string | Uint8Array | ArrayBuffer,
   options: RenderLayoutOptions = {},
+): Promise<PdfResult> {
+  return onPool(options, (pool) => pool.renderLayout(input, options), () => renderHere(input, options));
+}
+
+async function renderHere(
+  input: PdfLayout | string | Uint8Array | ArrayBuffer,
+  options: RenderLayoutOptions,
 ): Promise<PdfResult> {
   const limits = resolveLimits(options.limits);
   // Bytes: the request body as it arrived, gzipped by packLayout() or plain JSON.

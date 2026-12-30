@@ -12,7 +12,9 @@ export function nodeResolve({ external = [] } = {}) {
   return {
     name: 'node-resolve',
     setup(b) {
-      b.onResolve({ filter: /^[^./]/ }, (args) => {
+      // (`#` names are the package's own `imports`, which esbuild resolves by platform)
+      b.onResolve({ filter: /^[^./#]/ }, (args) => {
+        if (args.path.startsWith('node:')) return undefined; // Node's own: esbuild knows what to do
         const pkg = args.path.startsWith('@')
           ? args.path.split('/').slice(0, 2).join('/')
           : args.path.split('/')[0];

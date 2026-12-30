@@ -1,12 +1,13 @@
 /**
  * @kaisarsofi/html-to-pdf/node-pool
  *
- * Writes PDFs on worker threads, so that a long one does not hold up a Node server's other requests:
+ * On Node, `htmlToPdf()`, `renderLayout()` and the ready-made endpoint write PDFs on worker threads of
+ * their own accord. This is for setting how many, and their limits:
  *
  *   import { createPdfPool } from '@kaisarsofi/html-to-pdf/node-pool';
  *
- *   const pool = createPdfPool();                                  // once, when the server starts
- *   const { bytes } = await pool.htmlToPdf(html, { data });        // as /lite
+ *   const pool = createPdfPool({ threads: 8, timeoutMs: 20_000 }); // once, when the server starts
+ *   const { bytes } = await htmlToPdf(html, { data, pool });
  *   app.post('/api/pdf', nodePdfHandler({ authorize, pool }));     // as /server
  *
  * Node only. The PDFs are the same as without it.
@@ -68,8 +69,9 @@ export type PoolJob =
 /** @internal The answer to a thread that asked for an image. */
 export type PoolImage = { kind: "image"; src: string; bytes: Uint8Array | null; failed: boolean };
 
-/** @internal What a thread answers. */
+/** @internal What a thread answers. `ready`: its file was found and loaded. */
 export type PoolReply =
+  | { ready: true }
   | { imageSrc: string }
   | { pdf: PdfResult }
   | { error: { name: string; message: string; stack?: string | undefined } };
@@ -83,7 +85,7 @@ type Task = {
   resolve(pdf: PdfResult): void;
   reject(error: unknown): void;
 };
-type Thread = { worker: Worker; installed: boolean; task: Task | null; timer?: ReturnType<typeof setTimeout>; stopping: boolean };
+type Thread = { worker: Worker; installed: boolean; ready: boolean; task: Task | null; timer?: ReturnType<typeof setTimeout>; stopping: boolean };
 
 /** The longest a timer can wait; past it Node fires at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -125,11 +127,17 @@ function installedWorker(): URL | null {
 function crash(cause: unknown): PdfPoolError {
   const code = (cause as { code?: unknown } | null | undefined)?.code;
   const why =
-    code === "ERR_WORKER_OUT_OF_MEMORY" ? "the PDF needed more memory than its thread may use (maxMemoryMb)"
-    : isNotFound(cause)
-      ? "the thread's file was not found; keep this package out of your server bundle (in Next.js, serverExternalPackages)"
-    : "the thread writing the PDF stopped";
+    code === "ERR_WORKER_OUT_OF_MEMORY"
+      ? "the PDF needed more memory than its thread may use (maxMemoryMb)"
+      : "the thread writing the PDF stopped";
   return new PdfPoolError("crashed", why, { cause });
+}
+
+function unavailable(cause: unknown): PdfPoolError {
+  const why = isNotFound(cause)
+    ? "the thread's file was not found; keep this package out of your server bundle (in Next.js, serverExternalPackages)"
+    : "no thread could be started";
+  return new PdfPoolError("unavailable", why, { cause });
 }
 
 /** Starts a pool of threads that write PDFs. Make one when the server starts, and share it. */
@@ -187,11 +195,21 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
       ...(maxMemoryMb !== undefined ? { resourceLimits: { maxOldGenerationSizeMb: maxMemoryMb } } : {}),
     };
     // The second is written this way for bundlers: they find the file, and bundle it, by this pattern.
-    const worker = installed
-      ? new Worker(installed, settings)
-      : new Worker(new URL("./pool-worker.js", import.meta.url), settings);
-    const thread: Thread = { worker, installed: installed !== null, task: null, stopping: false };
+    const bundled = () => new Worker(new URL("./pool-worker.js", import.meta.url), settings);
+    let worker: Worker;
+    try {
+      worker = installed ? new Worker(installed, settings) : bundled();
+    } catch (error) {
+      // A CommonJS bundle has no `import.meta.url`.
+      if (installed || !(installed = installedWorker())) throw error;
+      worker = new Worker(installed, settings);
+    }
+    const thread: Thread = { worker, installed: installed !== null, ready: false, task: null, stopping: false };
     worker.on("message", (reply: PoolReply) => {
+      if ("ready" in reply) {
+        thread.ready = true;
+        return;
+      }
       if ("imageSrc" in reply) {
         if (thread.task) void sendImage(thread, thread.task, reply.imageSrc);
         return;
@@ -209,10 +227,10 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
         if (task) queue.unshift(task);
         return;
       }
-      task?.reject(crash(error));
+      task?.reject(thread.ready ? crash(error) : unavailable(error));
     });
     worker.on("exit", () => {
-      take(thread)?.reject(crash(undefined));
+      take(thread)?.reject(thread.ready ? crash(undefined) : unavailable(undefined));
       threads.delete(thread);
       pump();
     });
@@ -225,7 +243,7 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
       thread.worker.postMessage(task.job);
     } catch (error) {
       thread.worker.unref(); // it may have been started for this
-      task.reject(new TypeError("html-to-pdf: the options hold something that cannot be sent to a thread, such as a function", { cause: error }));
+      task.reject(new PdfPoolError("unsendable", "the options hold something that cannot be sent to a thread, such as a function", { cause: error }));
       return;
     }
     thread.task = task;
@@ -249,7 +267,7 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
         try {
           thread = start();
         } catch (error) {
-          queue.shift()!.reject(crash(error));
+          queue.shift()!.reject(unavailable(error));
           continue;
         }
       }
@@ -274,7 +292,7 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
     });
 
   const refuseFontkit = (given: { fontkit?: unknown }) => {
-    if (given.fontkit) throw new TypeError("html-to-pdf: `fontkit` cannot be sent to a thread; leave it out, it is loaded there");
+    if (given.fontkit) throw new PdfPoolError("unsendable", "`fontkit` cannot be sent to a thread; leave it out, it is loaded there");
   };
 
   return {
@@ -282,12 +300,12 @@ export function createPdfPool(options: PdfPoolOptions = {}): PdfPool {
       accept();
       refuseFontkit(given);
       // Filled here: a value with methods (a decimal, a database record) would lose them on the way.
-      const { data, images, ...rest } = given;
+      const { data, images, pool: _pool, ...rest } = given;
       const input = data === undefined || typeof html !== "string" ? html : fillTemplate(html, data);
       if (typeof images === "function") return add({ kind: "html", input, options: rest, asksForImages: true }, images);
       return add({ kind: "html", input, options: images ? { ...rest, images } : rest, asksForImages: false });
     },
-    async renderLayout(layout, given = {}) {
+    async renderLayout(layout, { pool: _pool, ...given } = {}) {
       accept();
       refuseFontkit(given);
       const isBytes = layout instanceof Uint8Array || layout instanceof ArrayBuffer;

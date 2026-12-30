@@ -14,6 +14,7 @@ declare module "node:worker_threads" {
     unref(): void;
     terminate(): Promise<number>;
   }
+  export const isMainThread: boolean;
   export const parentPort: {
     postMessage(message: unknown, transfer?: ArrayBufferLike[]): void;
     on(event: "message", listener: (message: never) => void): unknown;

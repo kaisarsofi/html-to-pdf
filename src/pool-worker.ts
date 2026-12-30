@@ -19,8 +19,8 @@ const askForImage = (src: string) =>
   });
 
 function run(job: PoolJob): Promise<PdfResult> {
-  if (job.kind === "layout") return renderLayout(job.input, job.options);
-  return htmlToPdf(job.input, job.asksForImages ? { ...job.options, images: askForImage } : job.options);
+  if (job.kind === "layout") return renderLayout(job.input, { ...job.options, pool: false });
+  return htmlToPdf(job.input, { ...job.options, pool: false, ...(job.asksForImages ? { images: askForImage } : {}) });
 }
 
 port.on("message", async (job: PoolJob | PoolImage) => {
@@ -45,3 +45,5 @@ port.on("message", async (job: PoolJob | PoolImage) => {
   }
   port.postMessage(reply, "pdf" in reply ? [reply.pdf.bytes.buffer] : []);
 });
+
+port.postMessage({ ready: true } satisfies PoolReply);

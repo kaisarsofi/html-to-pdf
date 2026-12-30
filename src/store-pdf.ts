@@ -7,7 +7,6 @@ import type { PdfResult } from "./config.js";
 import { LAYOUT_CONTENT_TYPE } from "./core/upload.js";
 import { DEFAULT_MAX_BODY_BYTES, LayoutError, limitOf } from "./core/limits.js";
 import { nativeFontTools } from "./fonts/native.js";
-import type { PdfPool } from "./node-pool.js";
 import { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
 import { VERSION } from "./version.js";
 
@@ -66,8 +65,6 @@ export type StorePdfOptions<T> = Omit<RenderLayoutOptions, "config"> & {
   title: string;
   /** The stored PDF with this key (a link, a record), or null when there is none yet. */
   find(key: string): Promise<T | null | undefined>;
-  /** Write the PDF on a worker thread: a pool from `createPdfPool()` (`/node-pool`, Node only). */
-  pool?: Pick<PdfPool, "renderLayout">;
   /** Stores a new PDF and returns what `find` would now return for it. */
   save(key: string, pdf: PdfResult): Promise<T>;
 };
@@ -90,7 +87,7 @@ export async function storePdf<T>(
   layout: Uint8Array | ArrayBuffer | string,
   options: StorePdfOptions<T>,
 ): Promise<{ key: string; stored: T; created: boolean }> {
-  const { title, find, save, config, pool, ...render } = options;
+  const { title, find, save, config, ...render } = options;
   const isBody =
     typeof layout === "string" || layout instanceof Uint8Array || layout instanceof ArrayBuffer;
   const size = isBody ? (typeof layout === "string" ? layout.length : layout.byteLength) : 0;
@@ -100,7 +97,7 @@ export async function storePdf<T>(
   const existing = await find(key);
   if (existing) return { key, stored: existing, created: false };
 
-  const pdf = await (pool?.renderLayout ?? renderLayout)(layout, {
+  const pdf = await renderLayout(layout, {
     ...render,
     config: { ...config, metadata: { ...config?.metadata, title } },
   });

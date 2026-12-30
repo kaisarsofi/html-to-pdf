@@ -76,6 +76,12 @@
     },
     "./package.json": "./package.json"
   },
+  "imports": {
+    "#shared-pool": {
+      "node": "./dist/shared-pool.js",
+      "default": "./dist/shared-pool-none.js"
+    }
+  },
   "files": [
     "dist",
     "LICENSE",
