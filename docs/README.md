@@ -9,6 +9,7 @@ New here? Read [Getting started](./getting-started.md): ten minutes, from nothin
 | Copy a complete setup: download, store, email, WhatsApp, password | [Recipes](./recipes.md) |
 | Use it in React, Next.js, Vue or plain HTML | [Frameworks](./frameworks.md) |
 | Make PDFs on my server | [Server](./server.md) |
+| Keep long PDFs from holding up my server | [Worker threads](./server.md#worker-threads) |
 | Make invoices from my own HTML, with no browser | [Lite](./lite.md) |
 | Switch from html2pdf.js, jsPDF or Puppeteer | [Migrating](./migrating.md) |
 | Fix something | [Troubleshooting](./troubleshooting.md) |

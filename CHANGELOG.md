@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **PDFs on worker threads, for Node servers.** `createPdfPool()` from the new entry point
+  `@kaisarsofi/html-to-pdf/node-pool` has `htmlToPdf()` and `renderLayout()` that write on threads, so a long
+  PDF does not hold up other requests. It has a queue limit, a time limit and an optional memory limit, and
+  replaces a thread that fails. `createPdfHandler()`, `nodePdfHandler()` and `storePdf()` take it as `pool`.
+  Without one, PDFs are written on the calling thread, as before. See
+  [server.md](./docs/server.md#worker-threads).
+
 ## [0.5.0] — 2026-12-27
 
 PDFs can now be made on a server without Chrome, web fonts embed as they are, and pages break like a

@@ -137,8 +137,9 @@ app.post('/api/invoices/:id/pdf', nodePdfHandler<InvoiceRequest>({
 | `find(key, { request })` | — | The stored PDF for this key, to answer without writing it again. |
 | `filename` | `"document.pdf"` | The download's name when the PDF itself is sent back. A string or a function of the request. |
 | `maxBodyBytes` | 30 MB | Larger bodies get `413`. `Infinity` for no limit. |
-| `concurrency` | 4 | PDFs written at once. |
-| `maxQueue` | 64 | Requests waiting for a turn; past it the answer is `503`. |
+| `pool` | — | Write on [worker threads](#worker-threads), so that a long PDF does not hold up other requests. Node only. |
+| `concurrency` | 4 | PDFs written at once. With a `pool`, as many as it has threads. |
+| `maxQueue` | 64 | Requests waiting for a turn; past it the answer is `503`. With a `pool`, set `maxQueue` there. |
 | `onError(error, request)` | — | Told about every failure that isn't the client's fault. The client only sees `500 "The PDF could not be made."`. |
 
 The answers: `200` with the PDF (`application/pdf`, an `x-pdf-pages` header) or your `save` JSON; `400`
@@ -211,6 +212,53 @@ the same way. The server requests nothing.
 `/server` imports nothing from Node and never touches the DOM, so the same code runs in Node 18+,
 Bun, Deno, AWS Lambda, Vercel and Netlify functions, and edge runtimes such as Cloudflare
 Workers.
+
+### Worker threads
+
+Writing a PDF is calculation, and `await` does not change that: while Node writes one, it answers nobody
+else. For an invoice that is a few milliseconds. If you write long documents, or many at once, use a pool:
+
+```ts
+import { createPdfPool } from '@kaisarsofi/html-to-pdf/node-pool';
+import { nodePdfHandler } from '@kaisarsofi/html-to-pdf/server';
+
+const pool = createPdfPool(); // once, when the server starts
+
+app.post('/api/pdf', nodePdfHandler({ authorize: (req) => !!req.user, pool }));
+
+app.get('/reports/:id', async (req, res) => {
+  const { bytes } = await pool.htmlToPdf(template, { data: await loadReport(req.params.id) });
+  res.type('application/pdf').send(Buffer.from(bytes));
+});
+
+process.on('SIGTERM', () => pool.close()); // finishes what it has accepted
+```
+
+`pool.htmlToPdf()` and `pool.renderLayout()` make the same PDFs as the functions they are named after, and
+`storePdf` takes a `pool` too. Four PDFs of 10,000 table rows each, asked for at once (Node 22, Apple M4 Pro):
+
+| | Without a pool | With 4 threads |
+|---|---|---|
+| All four written | 1.6 s | 0.6 s |
+| Longest wait of another request | 1.5 s | under 10 ms |
+| One small PDF | 0.9 ms | 1.2 ms |
+
+| Option | Default | |
+|---|---|---|
+| `threads` | cores − 1, from 1 to 4 | PDFs written at once. Each thread loads its own copy of the library and fonts. |
+| `maxQueue` | 64 | PDFs waiting for a thread. Past it, code `busy`. |
+| `timeoutMs` | 60,000 | Time for one PDF, not counting its wait. Past it, code `timeout`. `Infinity` for no limit. |
+| `maxMemoryMb` | Node's own | JavaScript heap of each thread. Past it, code `crashed`. File bytes are not counted. |
+
+- **A failure stays with its PDF.** It rejects with a `PdfPoolError`, whose `code` is `busy`, `closed`, `timeout`
+  or `crashed`. A stopped thread is replaced, and the other PDFs are still written. The ready-made endpoint
+  answers `503` for `busy` and `closed`, and `500` for the others. A bad layout is a `LayoutError`, as without a pool.
+- **Functions cannot be sent to a thread.** Pass `images` as a map of bytes, and leave out `fontkit`.
+- **Next.js:** if you build with webpack, set `serverExternalPackages: ['@kaisarsofi/html-to-pdf']` in
+  `next.config`, or the thread's file is not found. Any server you bundle into one file needs the same: keep this
+  package external. Turbopack, the default, needs nothing.
+- **Leave it out** on edge runtimes, which have no threads, and on serverless functions that handle one
+  request at a time.
 
 ### The layout is untrusted input
 

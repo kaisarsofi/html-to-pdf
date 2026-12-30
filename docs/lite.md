@@ -61,6 +61,9 @@ app.get('/invoice/:id', async (req, res) => {
 });
 ```
 
+Long documents, or many at once? Write them on [worker threads](./server.md#worker-threads), so that they do
+not hold up your other requests.
+
 Four templates to start from, each with sample data, are in
 [examples/lite](../examples/lite): invoice, quote, statement and itinerary.
 

@@ -58,6 +58,10 @@
       "types": "./dist/lite.d.ts",
       "default": "./dist/lite.js"
     },
+    "./node-pool": {
+      "types": "./dist/node-pool.d.ts",
+      "default": "./dist/node-pool.js"
+    },
     "./headless": {
       "types": "./dist/headless/index.d.ts",
       "default": "./dist/headless/index.js"

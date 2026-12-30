@@ -11,6 +11,8 @@
 
 import type { PdfResult } from "./config.js";
 import { DEFAULT_MAX_BODY_BYTES, LayoutError, limitOf, resolveLimits, type LayoutLimits } from "./core/limits.js";
+import type { PdfPoolError } from "./core/pool-error.js";
+import type { PdfPool } from "./node-pool.js";
 import { renderLayout, type RenderLayoutOptions } from "./render-layout.js";
 import { pdfFileName, pdfKey, renderKeyParts } from "./store-pdf.js";
 
@@ -44,9 +46,17 @@ export type PdfHandlerOptions<Req> = {
   filename?: string | ((request: Req) => string);
   /** Largest request body as sent (gzipped), in bytes. Default 30 MB. `Infinity` for any size. */
   maxBodyBytes?: number;
-  /** PDFs written at once; more wait their turn. Default 4. */
+  /**
+   * Write the PDFs on worker threads, so that a long one does not hold up other requests: a pool from
+   * `createPdfPool()` (`/node-pool`, Node only). Default: on the thread the handler runs on.
+   */
+  pool?: Pick<PdfPool, "renderLayout">;
+  /** PDFs written at once; more wait their turn. Default 4; with a `pool`, as many as it has threads. */
   concurrency?: number;
-  /** Requests that may wait for a turn; past that the answer is 503. Default 64. */
+  /**
+   * Requests that may wait for a turn; past that the answer is 503. Default 64. With a `pool`, its own
+   * `maxQueue` counts, and this one only if you set `concurrency`.
+   */
   maxQueue?: number;
   /** Told about every failure that is not the client's fault (answered 500). */
   onError?: (error: unknown, request: Req) => void;
@@ -63,11 +73,16 @@ class HttpError extends Error {
 
 const tooLarge = (max: number) => new HttpError(413, `The page is larger than the ${max} bytes this server accepts (maxBodyBytes).`);
 
+const BUSY = "The server is busy; try again shortly.";
+
 const json = (status: number, value: unknown): PdfAnswer => ({
   status,
   headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   body: JSON.stringify(value),
 });
+
+/** By name: a bundler may give /server and /node-pool a copy of the class each, which `instanceof` tells apart. */
+const isNamed = <E extends Error>(error: unknown, name: string): error is E => error instanceof Error && error.name === name;
 
 /** Runs at most `limit` jobs at once and lets at most `maxQueue` wait. */
 function createGate(limit: number, maxQueue: number) {
@@ -75,7 +90,7 @@ function createGate(limit: number, maxQueue: number) {
   const waiting: (() => void)[] = [];
   return async <T>(job: () => Promise<T>): Promise<T> => {
     if (active >= limit) {
-      if (waiting.length >= maxQueue) throw new HttpError(503, "The server is busy; try again shortly.");
+      if (waiting.length >= maxQueue) throw new HttpError(503, BUSY);
       await new Promise<void>((resolve) => waiting.push(resolve));
     }
     active++;
@@ -97,8 +112,10 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
   // Checked now, so that a mistake shows when the server starts.
   const maxBodyBytes = limitOf("maxBodyBytes", options.maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
   const limits = resolveLimits(options.limits);
+  const write = options.pool?.renderLayout ?? renderLayout;
+  // A pool has its own turns and queue.
   const gate = createGate(
-    Math.max(1, limitOf("concurrency", options.concurrency, 4)),
+    Math.max(1, limitOf("concurrency", options.concurrency, options.pool ? Infinity : 4)),
     limitOf("maxQueue", options.maxQueue, 64),
   );
 
@@ -126,7 +143,7 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
         const existing = await options.find?.(key, { request });
         if (existing) return json(200, existing);
       }
-      const pdf = await gate(() => renderLayout(body, { ...render, limits: resolveLimits(limits, render.limits) }));
+      const pdf = await gate(() => write(body, { ...render, limits: resolveLimits(limits, render.limits) }));
       if (options.save) return json(200, await options.save(pdf, { key, request }));
       const name =
         typeof options.filename === "function" ? options.filename(request) : (options.filename ?? "document.pdf");
@@ -142,8 +159,9 @@ export function createPdfResponder<Req>(options: PdfHandlerOptions<Req> = {}) {
         body: pdf.bytes,
       };
     } catch (error) {
-      if (error instanceof LayoutError) return json(400, { error: error.message });
+      if (isNamed<LayoutError>(error, "LayoutError")) return json(400, { error: error.message });
       if (error instanceof HttpError) return json(error.status, { error: error.message });
+      if (isNamed<PdfPoolError>(error, "PdfPoolError") && (error.code === "busy" || error.code === "closed")) return json(503, { error: BUSY });
       options.onError?.(error, request);
       // Never the error itself: it may hold paths or other details of the server.
       return json(500, { error: "The PDF could not be made." });
