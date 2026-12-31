@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] — 2026-12-31
+
+Your server stays responsive while it writes PDFs. Code written for 0.5.0 keeps working, and the PDFs look the same.
+
+### Changed
+
+- **On Node, PDFs are written on worker threads**, so a long one no longer holds up your server's other requests.
+  Nothing to change in your code: `htmlToPdf()`, `renderLayout()`, `storePdf()`, `pdfFromPage()`,
+  `createPdfHandler()` and `nodePdfHandler()` do it by themselves, and make the same PDFs. Up to four threads start
+  when first needed, and each uses memory of its own. `pool: false` writes on the calling thread, as before. Where
+  threads cannot start, that happens by itself, with a warning. Browsers, edge runtimes, Bun, Deno and AWS Lambda
+  work as before. See [server.md](./docs/server.md#worker-threads).
+- **Your server uses more memory**, most of all for PDFs with many large images. Read
+  [how much](./docs/server.md#memory) before updating a small container.
+- `pdfKey()`, and the `key` that `storePdf()` and the handlers use, include the version as always, so stored PDFs are
+  written again once.
+
+### Added
+
+- `createPdfPool()`, from the new entry point `@kaisarsofi/html-to-pdf/node-pool`, to set the number of threads, and
+  limits on their queue, time and memory. Pass it as `pool`.
+
 ## [0.5.0] — 2026-12-27
 
 PDFs can now be made on a server without Chrome, web fonts embed as they are, and pages break like a
@@ -243,6 +265,7 @@ land where nothing is crossing them.
 - 71 tests covering layout extraction, page breaking, pagination, colour parsing, SVG paths
   and config resolution, run on Node 18, 20 and 22.
 
-[0.5.0]: https://github.com/kaisarsofi/html-to-pdf/compare/02c2dcb...main
+[0.6.0]: https://github.com/kaisarsofi/html-to-pdf/compare/24c2b45...main
+[0.5.0]: https://www.npmjs.com/package/@kaisarsofi/html-to-pdf/v/0.5.0
 [0.4.2]: https://www.npmjs.com/package/@kaisarsofi/html-to-pdf/v/0.4.2
 [0.4.0]: https://www.npmjs.com/package/@kaisarsofi/html-to-pdf/v/0.4.0

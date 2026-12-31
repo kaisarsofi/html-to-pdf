@@ -23,6 +23,7 @@ import { createMeasurer, type FontStyle } from "./lite/fonts.js";
 import { parseHtml, type LiteElement } from "./lite/html.js";
 import { layoutDocument } from "./lite/layout.js";
 import { fillTemplate } from "./lite/template.js";
+import { onPool, type PoolOption } from "./on-pool.js";
 
 /** An image's bytes (PNG, JPEG or SVG) by its `src`, or null when there is none. */
 export type LiteImageSource =
@@ -32,7 +33,7 @@ export type LiteImageSource =
 /** The limits that apply without a layout from a browser. */
 export type LiteLimits = Pick<LayoutLimits, "maxPages" | "maxImagePixels" | "maxShapes">;
 
-export type LiteOptions = Pick<PdfConfig, "page" | "metadata" | "links" | "outline" | "tagged" | "protect" | "bundledFallbackFont"> & {
+export type LiteOptions = Pick<PdfConfig, "page" | "metadata" | "links" | "outline" | "tagged" | "protect" | "bundledFallbackFont"> & PoolOption & {
   /**
    * Fills `{{ }}` in the HTML: `{{ customer.name }}`, `{{#each items}} … {{/each}}`, `{{#if paid}} …
    * {{else}} … {{/if}}`. Values are HTML-escaped; `{{{ html }}}` is not, for HTML you trust.
@@ -65,6 +66,10 @@ let browserSheet: StyleSheet | undefined;
 
 /** Writes HTML as a PDF. See `LiteOptions`, and docs/lite.md for the CSS it knows. */
 export async function htmlToPdf(html: string, options: LiteOptions = {}): Promise<PdfResult> {
+  return onPool(options, (pool) => pool.htmlToPdf(html, options), () => writeHere(html, options));
+}
+
+async function writeHere(html: string, options: LiteOptions): Promise<PdfResult> {
   const { layout, cfg, m, doc, warnings, limits } = await layoutHtml(html, options);
   return renderLayoutPdf(layout, cfg, {
     fonts: m.fonts,

@@ -61,6 +61,9 @@ app.get('/invoice/:id', async (req, res) => {
 });
 ```
 
+On Node, PDFs are written on [worker threads](./server.md#worker-threads), so a long one does not hold up your
+other requests.
+
 Four templates to start from, each with sample data, are in
 [examples/lite](../examples/lite): invoice, quote, statement and itinerary.
 
@@ -75,6 +78,7 @@ Four templates to start from, each with sample data, are in
 | `page` | Size, margins, header, footer and page numbers, as [everywhere else](./configuration.md) |
 | `metadata`, `links`, `outline`, `tagged`, `protect` | As everywhere else |
 | `limits` | `maxPages` (1,000), `maxImagePixels` (100 million) and `maxShapes` (20,000 elements in an SVG): raise, lower, or switch off with `Infinity`. See [limits](./limits.md#lite) |
+| `pool` | `false` to write on the calling thread, or a pool of your own. See [worker threads](./server.md#worker-threads) |
 | `maxPages` | The same as `limits.maxPages` |
 
 `@page { size: A5; margin: 15mm }` in the CSS sets the page when `page` does not. The left margin is

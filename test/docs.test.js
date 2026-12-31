@@ -10,12 +10,13 @@ import * as main from "../dist/index.js";
 import * as server from "../dist/server.js";
 import * as lite from "../dist/lite.js";
 import * as headless from "../dist/headless/index.js";
+import * as nodePool from "../dist/node-pool.js";
 import * as react from "../dist/react.js";
 import * as reactLazy from "../dist/react-lazy.js";
 
 const read = (file) => readFileSync(file, "utf8");
 const FILES = ["README.md", "CHANGELOG.md", "ROADMAP.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
-const ENTRIES = { "": main, "/server": server, "/lite": lite, "/headless": headless, "/react": react, "/react-lazy": reactLazy };
+const ENTRIES = { "": main, "/server": server, "/lite": lite, "/headless": headless, "/node-pool": nodePool, "/react": react, "/react-lazy": reactLazy };
 const prose = (text) => text.replace(/```.*?```/gs, "");
 const slug = (heading) => heading.replace(/`/g, "").toLowerCase().replace(/[^\p{L}\p{N}_\- ]/gu, "").trim().replace(/ /g, "-");
 

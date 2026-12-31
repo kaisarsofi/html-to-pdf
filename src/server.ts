@@ -27,6 +27,7 @@ export {
   storePdf,
   type StorePdfOptions,
 } from "./store-pdf.js";
+export { PdfPoolError, type PdfPoolErrorCode } from "./core/pool-error.js";
 export { LAYOUT_CONTENT_TYPE } from "./core/upload.js";
 export { VERSION } from "./version.js";
 export { packLayout, unpackLayout } from "./core/pack.js";

@@ -137,8 +137,9 @@ app.post('/api/invoices/:id/pdf', nodePdfHandler<InvoiceRequest>({
 | `find(key, { request })` | — | The stored PDF for this key, to answer without writing it again. |
 | `filename` | `"document.pdf"` | The download's name when the PDF itself is sent back. A string or a function of the request. |
 | `maxBodyBytes` | 30 MB | Larger bodies get `413`. `Infinity` for no limit. |
-| `concurrency` | 4 | PDFs written at once. |
-| `maxQueue` | 64 | Requests waiting for a turn; past it the answer is `503`. |
+| `pool` | shared threads | Where PDFs are written: on [worker threads](#worker-threads) unless `false`. Or a pool of your own. |
+| `concurrency` | 4 | PDFs written at once. With a `pool` of your own, as many as it has threads. |
+| `maxQueue` | 64 | Requests waiting for a turn; past it the answer is `503`. With a `pool` of your own, set `maxQueue` there. |
 | `onError(error, request)` | — | Told about every failure that isn't the client's fault. The client only sees `500 "The PDF could not be made."`. |
 
 The answers: `200` with the PDF (`application/pdf`, an `x-pdf-pages` header) or your `save` JSON; `400`
@@ -208,9 +209,89 @@ The layout carries everything the PDF needs. Images are fetched and sized in the
 can read them, and their bytes go inside the layout. The fonts the document actually uses go
 the same way. The server requests nothing.
 
-`/server` imports nothing from Node and never touches the DOM, so the same code runs in Node 18+,
+`/server` needs nothing of Node's and never touches the DOM, so the same code runs in Node 18+,
 Bun, Deno, AWS Lambda, Vercel and Netlify functions, and edge runtimes such as Cloudflare
 Workers.
+
+### Worker threads
+
+Writing a PDF is calculation, and `await` does not change that: a thread that writes one does nothing else. So
+on Node the package writes PDFs on worker threads, and your server goes on answering. There is nothing to set
+up. Four PDFs of 10,000 table rows each, asked for at once (Node 22, Apple M4 Pro):
+
+| | `pool: false` | Default |
+|---|---|---|
+| All four written | 1.7 s | 0.6 s |
+| Longest wait of another request | 1.6 s | about 10 ms |
+| One small PDF | 0.9 ms | 1.1 ms |
+
+This holds for `renderLayout`, `storePdf`, the ready-made endpoint, `pdfFromPage` and [lite](./lite.md)'s
+`htmlToPdf`. The threads, one fewer than the processor's cores and at most four, start when first needed and are
+shared by the whole process. They do not keep it running. They [take memory](#memory).
+
+**To write on the calling thread instead**, for a script or a small container:
+
+```ts
+await renderLayout(body, { pool: false });
+```
+
+The package does so by itself in browsers, edge runtimes, Bun and Deno, on AWS Lambda (one request at a time, so
+nobody waits), inside a worker thread of yours, and when you pass `fontkit`. It also does when threads cannot
+start, with one warning in the log.
+
+**To set the threads and their limits**, make a pool and pass it:
+
+```ts
+import { createPdfPool } from '@kaisarsofi/html-to-pdf/node-pool';
+import { nodePdfHandler } from '@kaisarsofi/html-to-pdf/server';
+
+const pool = createPdfPool({ threads: 8, timeoutMs: 20_000 }); // once, when the server starts
+
+app.post('/api/pdf', nodePdfHandler({ authorize: (req) => !!req.user, pool }));
+
+process.on('SIGTERM', () => pool.close()); // finishes what it has accepted
+```
+
+| Option | Default | |
+|---|---|---|
+| `threads` | cores − 1, from 1 to 4 | PDFs written at once. |
+| `maxQueue` | 64 | PDFs waiting for a thread. Past it, code `busy`. |
+| `timeoutMs` | 60,000 | Time for one PDF, not counting its wait. Past it, code `timeout`. `Infinity` for no limit. |
+| `maxMemoryMb` | Node's own | JavaScript heap of each thread. Past it, code `crashed`. File bytes are not counted. |
+
+The shared threads have no `maxQueue` or `timeoutMs`; the ready-made endpoint has its own `concurrency` and
+`maxQueue`.
+
+- **A failure stays with its PDF.** It rejects with a `PdfPoolError`, whose `code` is `busy`, `closed`, `timeout`,
+  `crashed`, `unavailable` (no thread could start) or `unsendable`. A stopped thread is replaced, and the other PDFs
+  are still written. The endpoint answers `503` for `busy` and `closed`, and `500` for the others. A bad layout is a
+  `LayoutError`, as ever.
+- **A pool you pass is always used**: it does not fall back to the main thread. `fontkit`, and functions other than
+  `images`, are then `unsendable`.
+- **An `images` function runs on the main thread**, and its time counts towards `timeoutMs`.
+- **If you bundle your server into one file** and deploy it without `node_modules`, the thread's file is lost, and
+  PDFs are written on the main thread, with the warning. Keep this package external to avoid that. In Next.js this
+  concerns only `output: 'standalone'` built with webpack: set
+  `serverExternalPackages: ['@kaisarsofi/html-to-pdf']` in `next.config`.
+
+#### Memory
+
+Threads keep the memory they have used, to use it again. What the process grew to over many PDFs, above its size
+before the first one (`renderLayout`, Node 22, macOS; expect other numbers on your server):
+
+| Each PDF | `pool: false` | 1 thread | 2 threads |
+|---|---|---|---|
+| 200 lines of text | 90 MB | 130 MB | 250 MB |
+| The same with 10 MB of images | 200 MB | 1.1 GB | 1.5 GB |
+
+A thread that has written one small PDF takes about 30 MB. The use levels off; it does not grow with every PDF.
+`maxMemoryMb` hardly lowers it, as images are not in the heap it limits. What does:
+
+- Smaller images: [`images`](./images.md) options, in the browser that measures.
+- Fewer threads: `createPdfPool({ threads: 1 })`.
+- `pool: false`, in a separate worker process or container that has nobody waiting on it.
+
+Measure with your own largest document before choosing a container's size.
 
 ### The layout is untrusted input
 

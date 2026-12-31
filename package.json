@@ -1,6 +1,6 @@
 {
   "name": "@kaisarsofi/html-to-pdf",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "HTML to PDF that copies your page exactly: a real vector PDF with selectable text, your fonts, backgrounds, gradients, images and links, paged without cutting a line, row or card. Runs in the browser with no setup; the browser can measure while your server (Node, serverless or edge) writes the PDF, with no headless Chrome to run. A lite mode turns invoice-style HTML into PDF on a server with no browser at all.",
   "keywords": [
     "pdf",
@@ -26,6 +26,7 @@
     "nextjs",
     "server-side-pdf",
     "serverless",
+    "worker-threads",
     "edge",
     "page-numbers",
     "headers-footers",
@@ -58,6 +59,10 @@
       "types": "./dist/lite.d.ts",
       "default": "./dist/lite.js"
     },
+    "./node-pool": {
+      "types": "./dist/node-pool.d.ts",
+      "default": "./dist/node-pool.js"
+    },
     "./headless": {
       "types": "./dist/headless/index.d.ts",
       "default": "./dist/headless/index.js"
@@ -71,6 +76,12 @@
       "default": "./dist/react-lazy.js"
     },
     "./package.json": "./package.json"
+  },
+  "imports": {
+    "#shared-pool": {
+      "node": "./dist/shared-pool.js",
+      "default": "./dist/shared-pool-none.js"
+    }
   },
   "files": [
     "dist",
