@@ -227,8 +227,7 @@ up. Four PDFs of 10,000 table rows each, asked for at once (Node 22, Apple M4 Pr
 
 This holds for `renderLayout`, `storePdf`, the ready-made endpoint, `pdfFromPage` and [lite](./lite.md)'s
 `htmlToPdf`. The threads, one fewer than the processor's cores and at most four, start when first needed and are
-shared by the whole process. They do not keep it running. Each loads its own copy of the library and fonts, so
-they take memory.
+shared by the whole process. They do not keep it running. They [take memory](#memory).
 
 **To write on the calling thread instead**, for a script or a small container:
 
@@ -274,6 +273,25 @@ The shared threads have no `maxQueue` or `timeoutMs`; the ready-made endpoint ha
   PDFs are written on the main thread, with the warning. Keep this package external to avoid that. In Next.js this
   concerns only `output: 'standalone'` built with webpack: set
   `serverExternalPackages: ['@kaisarsofi/html-to-pdf']` in `next.config`.
+
+#### Memory
+
+Threads keep the memory they have used, to use it again. What the process grew to over many PDFs, above its size
+before the first one (`renderLayout`, Node 22, macOS; expect other numbers on your server):
+
+| Each PDF | `pool: false` | 1 thread | 2 threads |
+|---|---|---|---|
+| 200 lines of text | 90 MB | 130 MB | 250 MB |
+| The same with 10 MB of images | 200 MB | 1.1 GB | 1.5 GB |
+
+A thread that has written one small PDF takes about 30 MB. The use levels off; it does not grow with every PDF.
+`maxMemoryMb` hardly lowers it, as images are not in the heap it limits. What does:
+
+- Smaller images: [`images`](./images.md) options, in the browser that measures.
+- Fewer threads: `createPdfPool({ threads: 1 })`.
+- `pool: false`, in a separate worker process or container that has nobody waiting on it.
+
+Measure with your own largest document before choosing a container's size.
 
 ### The layout is untrusted input
 

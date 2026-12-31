@@ -14,7 +14,7 @@ produced by the browser test harness.
 |---|---|
 | Browser output | Vector, selectable text, the page's own fonts, gradients, images, links. No line, row or card cut. |
 | Page breaks | Forced breaks, keep-together, headings kept with what follows, orphans and widows, repeated table headers, headers and footers with page numbers, `@page` size and margins, a live preview of the breaks. |
-| Server | The browser measures and the server writes (`extractLayout` + `renderLayout`), with no Chromium. Server-started PDFs measure in a headless page you provide (`pdfFromPage`). |
+| Server | The browser measures and the server writes (`extractLayout` + `renderLayout`), with no Chromium, on worker threads in Node. Server-started PDFs measure in a headless page you provide (`pdfFromPage`). |
 | No browser | `/lite` lays out invoice-style HTML and CSS itself, checked word by word against Chrome. |
 | PDF features | Metadata, language, bookmark outline, internal and external links, passwords, watermarks, tags for screen readers. |
 | Frameworks | `usePdf()` and `<PdfButton>` for React. |
@@ -22,7 +22,7 @@ produced by the browser test harness.
 
 ## Next
 
-### 0.6 — Page breaks that beat Chrome's print
+### 0.7 — Page breaks that beat Chrome's print
 
 - Split a table row taller than a page cleanly between lines, instead of cutting it at the edge.
 - Different first, left and right pages (`@page :first`, `:left`, `:right`), and per-element CSS
@@ -31,7 +31,7 @@ produced by the browser test harness.
   printed by Chrome and by us, compared side by side.
 - **Done when:** on that set, we cut no line Chrome cuts, and leave no more empty space.
 
-### 0.7 — Output nobody else makes in a browser
+### 0.8 — Output nobody else makes in a browser
 
 - Tagged PDFs checked against PDF/UA by an outside tool.
 - Fillable form fields, which dompdf.js and SnapDOM PDF already have.
@@ -39,10 +39,10 @@ produced by the browser test harness.
 - Smaller files: deduplicated images across pages, tighter font subsets.
 - **Done when:** output passes veraPDF (PDF/A) and PAC (PDF/UA).
 
-### 0.8 — Developer experience
+### 0.9 — Developer experience
 
 - Vue and Svelte equivalents of `usePdf()` and `<PdfButton>`.
-- Building the PDF off the main thread, as dompdf.js does. (Measuring already pauses to keep the page
+- Building the PDF off the main thread in the browser too, as dompdf.js does. (Measuring already pauses to keep the page
   responsive, and reports progress.)
 
 ### 1.0 — Proof in public
@@ -50,6 +50,11 @@ produced by the browser test harness.
 - A docs site with live demos.
 - The comparison extended to cut lines (a line split across two pages), on a harder document set.
 - The API and the layout format frozen under semver.
+
+## Done in 0.6
+
+PDFs written on worker threads by default on Node, with a fallback to the calling thread, and
+`createPdfPool` to set their number and limits.
 
 ## Done in 0.5
 

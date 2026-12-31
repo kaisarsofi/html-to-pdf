@@ -47,6 +47,8 @@ searched, and no page ends halfway through a table row.
   come to 215 KB together.
 - **Your server can write the PDF without Chrome.** The user's browser has already laid the page out. It
   sends the measurements, and a plain Node function writes the file.
+- **Your server stays responsive.** On Node, PDFs are written on worker threads by default, so a long one
+  does not hold up other requests. Nothing to set up.
 - **Prices nobody can edit.** Your server fills in the values that matter, whatever the browser sent.
 - **Pages that break well.** Lines, rows, images and small cards stay whole, table headers repeat, and a
   heading stays with its text.
@@ -149,6 +151,9 @@ app.post('/api/pdf', nodePdfHandler());
 ```
 
 Fastify and NestJS need [one more line](./docs/recipes.md#nestjs-and-fastify).
+
+On Node, the PDF is written on a worker thread, and on the main thread where threads cannot start.
+[Turn that off, set the number of threads, or see how much memory they use](./docs/server.md#worker-threads)
 
 ### Store it and answer with a link
 
@@ -288,6 +293,13 @@ To report a problem, see [SECURITY.md](./SECURITY.md).
 
 No, not for setups 1 to 3. You need one only when the server has to copy a full page, with nobody's browser
 open, that uses CSS `/lite` does not know. `pdfFromPage()` does that, and uses the browser only to measure.
+</details>
+
+<details>
+<summary><b>Will making PDFs slow down my Node server?</b></summary>
+
+Other requests keep being answered: PDFs are written on worker threads, up to four at once. The threads use
+memory of their own, so on a small container [set fewer, or turn them off](./docs/server.md#memory).
 </details>
 
 <details>
